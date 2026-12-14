@@ -9,8 +9,18 @@ const DROP_TAGS = [
 ];
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'background', 'cite', 'data']);
 
-function isDangerousUrl(v: string): boolean {
+// HTMLRewriter 給的屬性值沒有解實體，瀏覽器卻會先解再當網址用：&#106;avascript:、javascript&colon;、
+// java&Tab;script: 都會執行。判斷前照瀏覽器的規則解開（數字實體可以沒有分號）
+function decodeForScheme(v: string): string {
+  return v
+    .replace(/&#x([0-9a-f]+);?/gi, (m, h: string) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return m; } })
+    .replace(/&#(\d+);?/g, (m, d: string) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch { return m; } })
+    .replace(/&colon;/gi, ':').replace(/&(tab|newline);/gi, ' ');
+}
+
+export function isDangerousUrl(raw: string): boolean {
   // 去掉控制字元與空白後判斷 scheme（防 "java\nscript:" 這類繞法）
+  const v = decodeForScheme(raw);
   const t = v.replace(/[\u0000- \u007f-\u009f]/g, '').toLowerCase();
   return t.startsWith('javascript:') || t.startsWith('vbscript:') || t.startsWith('data:text/html');
 }

@@ -154,6 +154,13 @@ export function str(v: unknown): string | null {
 // "null" 這條是 2026-11-26 dashboard 停止分享跳 Forbidden 的根因：管理頁送 Referrer-Policy: no-referrer，
 // Fetch 規範規定這種頁面的非 GET 表單 Origin 序列化成 "null"（Chrome 實際如此），舊判斷拿 "null" 比網址一律 403。
 // 單一資料源：admin.ts 與 shares-admin.ts 都用這支
+// 使用者自己開的頁面導覽（點同站連結、打網址、書籤）。<img>、<script>、fetch、iframe 與別的網站連過來的都不算。
+// 瀏覽器都會送 Sec-Fetch-*；沒送的一律不算
+export function isTopLevelNavigation(req: Request): boolean {
+  const site = req.headers.get('Sec-Fetch-Site');
+  return req.headers.get('Sec-Fetch-Dest') === 'document' && (site === 'same-origin' || site === 'none');
+}
+
 export function isSameOriginForm(req: Request): boolean {
   const origin = req.headers.get('Origin');
   if (origin && origin !== 'null') return origin === new URL(req.url).origin;

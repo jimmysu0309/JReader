@@ -26,10 +26,10 @@ import { raindropEnabled } from './raindrop';
 import { ZipSinkError, ZipWriter } from './zip';
 import { finishRun, listRuns, RunLog, startRun, viewState, type RunRow, type RunState } from './backup-log';
 import {
-  AI_LABELS, AI_PROVIDER_IDS, aiKeyStorageEnabled, cleanModel, DEFAULT_MODELS, getStoredAi, normalizeBaseUrl, parseProvider, setAiKey, setAiPrefs,
+  AI_LABELS, AI_PROVIDER_IDS, aiKeyStorageEnabled, cleanModel, compatKeyOrphaned, DEFAULT_MODELS, getStoredAi, normalizeBaseUrl, parseProvider, setAiKey, setAiPrefs,
   storedConfig, validateAiKey, type AiProvider,
 } from './ai-config';
-import { isAdmin, isSameOriginForm, sha256Hex, ulid, uid, type Env } from './util';
+import { isAdmin, isSameOriginForm, isTopLevelNavigation, sha256Hex, ulid, uid, type Env } from './util';
 import { htmlLang, isEn, t } from './i18n';
 
 const DAYS = 30;
@@ -411,8 +411,10 @@ async function aiPost(req: Request, env: Env): Promise<Response> {
     if (v !== 'ok') return back(v === 'AUTH' ? 'invalid' : v === 'NETWORK' ? 'network' : 'http', p);
     fresh[p] = k;
   }
-  if (!fresh[provider] && !s.keys[provider]) return back('nokey', provider);
+  const dropCompat = compatKeyOrphaned(s, baseUrl, fresh);
+  if (!fresh[provider] && (!s.keys[provider] || (provider === 'compatible' && dropCompat))) return back('nokey', provider);
   if (provider === 'compatible' && (!baseUrl || !models.compatible)) return back('nobase', provider);
+  if (dropCompat) await setAiKey(env, me, 'compatible', null);
   for (const [p, k] of Object.entries(fresh)) await setAiKey(env, me, p as AiProvider, k);
   await setAiPrefs(env, me, { provider, models, baseUrl });
   return back('saved');
@@ -464,7 +466,7 @@ function runResult(r: RunRow, state: RunState): string {
   const tag = `<span class="tag${state === 'ok' || state === 'running' ? '' : ' off'}">${t(STATE_LABEL[state])}</span>`;
   if (state === 'ok') return tag;
   const where = [
-    r.phase ? t('階段：{p}', { p: t(PHASE_LABEL[r.phase] ?? r.phase) }) : '',
+    r.phase ? t('階段：{p}', { p: esc(t(PHASE_LABEL[r.phase] ?? r.phase)) }) : '',
     r.last_item ? t('最後處理：{f}', { f: esc(r.last_item) }) : '',
     t('最後更新：{at}', { at: fmtDate(r.updated_at) }),
   ].filter(Boolean).join('<br>');
@@ -523,7 +525,7 @@ async function backupsPage(env: Env, user: User): Promise<Response> {
     const pct = total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : null;
     const since = Math.max(0, Math.round((now - Date.parse(r.updated_at)) / 1000));
     return `<div class="live"><div class="live-h"><b>${runKind(r)}</b>${admin && r.kind === 'zip' ? ` <span class="meta">${esc(r.user_name ?? r.user_id)}</span>` : ''}
-<span class="tag">${r.phase ? t(PHASE_LABEL[r.phase] ?? r.phase) : t('進行中')}</span></div>
+<span class="tag">${r.phase ? esc(t(PHASE_LABEL[r.phase] ?? r.phase)) : t('進行中')}</span></div>
 ${pct === null ? '' : `<div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>`}
 <dl class="sys">${pct === null ? '' : `<dt>${t('進度')}</dt><dd>${pct}%${isEn() ? ' (' : '（'}${fmtNum(done)} / ${fmtNum(total)}${isEn() ? ')' : '）'}</dd>`}
 <dt>${r.kind === 'zip' ? t('已寫入') : t('已下載')}</dt><dd>${t('{n} 個檔、{size}', { n: fmtNum(r.files), size: fmtBytes(r.bytes) })}</dd>
@@ -771,6 +773,7 @@ const README_EN_TEXT_ONLY = README_EN
 
 function standaloneHtml(title: string, source: string, body: string): string {
   return `<!doctype html><html lang="${htmlLang()}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer"><title>${esc(title)}</title>
 <style>body{max-width:720px;margin:2rem auto;padding:0 16px;font:17px/1.7 system-ui,-apple-system,"PingFang TC",sans-serif}img,video{max-width:100%;height:auto}pre{overflow-x:auto}</style></head>
 <body><p><a href="../index.html">${t('← 目錄')}</a>　<a href="${esc(source)}">${t('原文')}</a></p><h1>${esc(title)}</h1>
@@ -794,7 +797,12 @@ ${rows}</table></body></html>`;
 
 export async function adminRoute(req: Request, env: Env, path: string, user: User, ctx?: ExecutionContext): Promise<Response | null> {
   if (path === '/admin' && req.method === 'GET') return dashboard(req, env, user);
-  if (path === '/admin/backup' && req.method === 'GET') return backupZip(req, env, user, ctx);
+  if (path === '/admin/backup' && req.method === 'GET') {
+    // 整包備份很耗資源，而且是帶 cookie 的 GET：文章裡一張 <img src="/admin/backup"> 就能在每次開文章時觸發。
+    // 用 cookie 登入時只收瀏覽器的頁面導覽（點連結、打網址）；帶 Authorization 的請求不是瀏覽器自動發的，不受限
+    if (!req.headers.has('Authorization') && !isTopLevelNavigation(req)) return new Response('Forbidden', { status: 403 });
+    return backupZip(req, env, user, ctx);
+  }
   if (path === '/admin/backups' && req.method === 'GET') return backupsPage(env, user);
 
   if (req.method === 'POST' && !isSameOriginForm(req)) return new Response('Forbidden', { status: 403 });

@@ -146,6 +146,14 @@ export async function setAiKey(env: Env, userId: string, provider: AiProvider, k
   await env.DB.prepare(`UPDATE users SET ${KEY_COLUMNS[provider]} = ? WHERE id = ?`).bind(enc, userId).run();
 }
 
+// 相容服務的 key 是配著某個網址存的。網址換了主機卻沒重新帶 key，就不能把已存的 key 送去新主機：
+// 否則只要拿到一把 JReader token，改網址再跑一次 AI 搜尋就能把 key 轉送到自己的主機
+export function compatKeyOrphaned(stored: StoredAi, newBaseUrl: string, fresh: Partial<Record<AiProvider, string>>): boolean {
+  if (!stored.keys.compatible || fresh.compatible) return false;
+  const host = (u: string): string => { try { return new URL(u).origin; } catch { return ''; } };
+  return host(stored.baseUrl) !== host(newBaseUrl);
+}
+
 export async function setAiPrefs(env: Env, userId: string, p: { provider: AiProvider; models: Partial<Record<AiProvider, string>>; baseUrl: string }): Promise<void> {
   await env.DB.prepare('UPDATE users SET ai_provider = ?, ai_models = ?, ai_compat_base_url = ? WHERE id = ?')
     .bind(p.provider, JSON.stringify(p.models), p.baseUrl || null, userId).run();
@@ -218,6 +226,7 @@ export async function aiSettingsPut(req: Request, env: Env): Promise<Response> {
     if (v !== 'ok') return jsonRes({ error: v === 'NETWORK' ? 'AI_NETWORK' : 'AI_HTTP', provider: p }, 502);
     fresh[p] = k;
   }
+  if (compatKeyOrphaned(stored, baseUrl, fresh)) await setAiKey(env, me, 'compatible', null);
   for (const [p, k] of Object.entries(fresh)) await setAiKey(env, me, p as AiProvider, k);
   await setAiPrefs(env, me, { provider, models, baseUrl });
   const after = await getStoredAi(env, me);

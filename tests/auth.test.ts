@@ -117,6 +117,15 @@ describe('用 cookie 呼叫 API 的 CSRF 防護', () => {
     expect((await api('/api/v1/trash/empty', { method: 'POST', token: null, headers: { ...h, Origin: 'https://jreader.example.com' } })).status).toBe(200);
     expect((await api('/api/v1/trash/empty', { method: 'POST', token: null, headers: { ...h, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(200);
   });
+  it('備份下載（耗資源的 GET）：文章裡的圖片請求 403，自己點連結才過', async () => {
+    const h = await cookie();
+    const get = (extra: Record<string, string>) => api('/admin/backup?images=0', { token: null, headers: { ...h, ...extra } });
+    expect((await get({ 'Sec-Fetch-Dest': 'image', 'Sec-Fetch-Site': 'same-origin' })).status).toBe(403);
+    expect((await get({})).status).toBe(403);
+    const ok = await get({ 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Site': 'same-origin' });
+    expect(ok.status).toBe(200);
+    await ok.arrayBuffer();
+  });
   it('讀取不受影響；帶 token 時別的來源也能寫（token 不是瀏覽器自動帶的）', async () => {
     expect((await api('/api/v3/list/', { token: null, headers: await cookie() })).status).toBe(200);
     expect((await api('/api/v1/trash/empty', { method: 'POST', headers: { Origin: 'https://evil.example' } })).status).toBe(200);
