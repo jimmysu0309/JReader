@@ -220,27 +220,27 @@ function parseFileKey(raw: string | null): string | null {
 // 把一篇文章送一份副本到另一個帳號（帳號之間分享，src/send.ts 已驗過權限與狀態）。寫入文件仍走這個檔：
 //   - 對方沒有這個網址：新建一篇進 Inbox（內容經 storeHtml：存 R2、排搬圖與向量；圖片引用照抄，原文章永久刪除時圖才不會被收走）。
 //     帶過去的：標題、作者、網站、日期、封面、摘要、語言、是否翻譯過。不帶：標籤、筆記、閱讀進度、圖卡、公開分享
-//   - 對方已經有（同帳號內網址不重複）：不另建、不換內容，只補上「誰分享的」並更新 updated_at（浮到清單上面）；
-//     在垃圾桶裡的救回 Inbox
-//   - highlights：把寄件人的重點（沒刪、沒失去定位的）抄一份成對方自己的重點；對方那篇已有同文字同位置的不重複
-// 回 { id, created, highlights＝抄了幾則, text＝新建時的純文字（呼叫端建搜尋索引用） }
+//   - 對方已經有（同帳號內網址不重複）：不另建、不換內容，只補上「誰分享的」並更新 updated_at（浮到清單上面）。
+//     在垃圾桶裡的完全不動（別的帳號不能把人家丟掉的東西拉回來）
+//   - highlights：把寄件人的重點（沒刪、沒失去定位的）抄一份成對方自己的重點；已有同文字同位置的不重複。
+//     只抄進「這位寄件人之前分享過去的那份副本」（shared_from.copy）或這次新建的；對方自己存的文章不寫入
+// 回 { id, created, highlights＝抄了幾則, sent＝寄件人勾選時帶出的重點數, text＝新建時的純文字（呼叫端建搜尋索引用） }。
+// 呼叫端不可以把 id、created、highlights 回給寄件人：那等於讓人探測別的帳號存過哪些網址（src/send.ts 回的是 sent）
 export async function copyDocumentTo(
   env: Env, src: DocRow, toUser: string, sharedFrom: { user: string; name: string; note: string; at: string }, opts: { highlights?: boolean; raindropState: string },
-): Promise<{ id: string; created: boolean; highlights: number; text?: string }> {
+): Promise<{ id: string; created: boolean; highlights: number; sent: number; text?: string }> {
   const at = sharedFrom.at;
-  const tag = JSON.stringify(sharedFrom);
-  const existing = await env.DB.prepare('SELECT id, deleted_at FROM documents WHERE user_id = ? AND url_norm = ?').bind(toUser, src.url_norm).first<{ id: string; deleted_at: string | null }>();
+  const existing = await env.DB.prepare('SELECT id, deleted_at, shared_from FROM documents WHERE user_id = ? AND url_norm = ?').bind(toUser, src.url_norm).first<{ id: string; deleted_at: string | null; shared_from: string | null }>();
+  // 對方那篇是不是這位寄件人之前分享過去的副本
+  let ownCopy = false;
+  try { const p = existing?.shared_from ? JSON.parse(existing.shared_from) : null; ownCopy = !!p && p.copy === true && p.user === sharedFrom.user; } catch { ownCopy = false; }
+  const tag = JSON.stringify(!existing || ownCopy ? { ...sharedFrom, copy: true } : sharedFrom);
   let id: string;
   let created = false;
   let text: string | undefined;
   if (existing) {
     id = existing.id;
-    if (existing.deleted_at) {
-      await env.DB.prepare("UPDATE documents SET shared_from = ?, updated_at = ?, deleted_at = NULL, prev_location = CASE WHEN location = 'new' THEN prev_location ELSE location END, location = 'new', last_moved_at = ? WHERE id = ?")
-        .bind(tag, at, at, id).run();
-    } else {
-      await env.DB.prepare('UPDATE documents SET shared_from = ?, updated_at = ? WHERE id = ?').bind(tag, at, id).run();
-    }
+    if (!existing.deleted_at) await env.DB.prepare('UPDATE documents SET shared_from = ?, updated_at = ? WHERE id = ?').bind(tag, at, id).run();
   } else {
     id = ulid();
     created = true;
@@ -265,14 +265,17 @@ export async function copyDocumentTo(
     await env.DB.prepare('INSERT OR IGNORE INTO image_refs (doc_id, r2_key) SELECT ?, r2_key FROM image_refs WHERE doc_id = ?').bind(id, src.id).run();
   }
   let copied = 0;
+  let sent = 0;
   if (opts.highlights) {
     const { results: mine } = await env.DB.prepare('SELECT text, position FROM highlights WHERE doc_id = ? AND deleted_at IS NULL AND orphaned = 0 ORDER BY position, created_at')
       .bind(src.id).all<{ text: string; position: number | null }>();
     const { results: theirs } = created ? { results: [] as { text: string; position: number | null }[] }
       : await env.DB.prepare('SELECT text, position FROM highlights WHERE doc_id = ? AND deleted_at IS NULL').bind(id).all<{ text: string; position: number | null }>();
+    sent = mine.length;
     const seen = new Set(theirs.map((h) => `${looseKey(h.text)}@${h.position ?? ''}`));
     const stmts: D1PreparedStatement[] = [];
-    for (const h of mine) {
+    const writable = created || (ownCopy && !existing?.deleted_at);
+    for (const h of writable ? mine : []) {
       const k = `${looseKey(h.text)}@${h.position ?? ''}`;
       if (seen.has(k)) continue;
       seen.add(k);
@@ -282,7 +285,7 @@ export async function copyDocumentTo(
     for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
     copied = stmts.length;
   }
-  return { id, created, highlights: copied, text };
+  return { id, created, highlights: copied, sent, text };
 }
 
 // shareBase：分享網址前段（src/share.ts shareBase）；給了且這篇有分享就回 share_url

@@ -5,7 +5,10 @@
 // 跟「公開分享」（src/share.ts，產生任何人都能看的網址）是兩件事：這裡是把文章放進另一個帳號的 Inbox。
 //
 //   GET  /api/v1/documents/:id/send   { targets: [{ id, name }], sent: [{ to, name, note, highlights, at }] }
-//   POST /api/v1/documents/:id/send   body { to, note?, highlights? } → { id（對方那篇）, created, highlights, to, name, at }
+//   POST /api/v1/documents/:id/send   body { to, note?, highlights? } → 201 { created: true, highlights＝帶出的重點數, to, name, at, sent }
+//
+// 回應不透露對方那邊的狀況：不論對方原本有沒有這個網址、有沒有丟進垃圾桶，回的都一樣，也不回對方那篇的 id。
+// 否則任何帳號都能拿網址逐一探測別的帳號存過什麼
 //
 // 副本怎麼建在 src/store.ts copyDocumentTo（寫入文件只有那一條路）
 
@@ -67,5 +70,5 @@ export async function sendDocument(req: Request, env: Env, id: string): Promise<
   if (r.created) await queueRaindrop(env, [r.id]);
   await env.DB.prepare('INSERT INTO doc_sends (id, doc_id, from_user, to_user, to_doc_id, note, with_highlights, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(ulid(), id, me, target.id, r.id, note || null, withHighlights ? 1 : 0, at).run();
-  return json({ id: r.id, created: r.created, highlights: r.highlights, to: target.id, name: target.name, at, sent: await sentList(env, id, me) }, r.created ? 201 : 200);
+  return json({ created: true, highlights: r.sent, to: target.id, name: target.name, at, sent: await sentList(env, id, me) }, 201);
 }
