@@ -1,0 +1,41 @@
+{
+  "name": "jreader",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Self-hosted read-it-later server for JRead (Cloudflare Workers + D1 + R2)",
+  "license": "Elastic-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jimmysu0309/JReader.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "test:contract": "node --test tests/contract/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply jreader --local",
+    "import:count": "node tools/import-readwise/index.mjs count",
+    "deploy": "tools/deploy.sh"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "@cloudflare/workers-oauth-provider": "^1.3.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@mozilla/readability": "^0.6.0",
+    "agents": "^0.34.0",
+    "jose": "^6.2.18",
+    "linkedom": "^0.18.15",
+    "marked": "^18.4.0",
+    "unpdf": "^2.2.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.9.1",
+    "@cloudflare/workers-types": "^5.20261124.1",
+    "pdfjs-dist": "^6.5.438",
+    "typescript": "^7.0.2",
+    "vitest": "~4.1.0",
+    "wrangler": "^4.167.0"
+  }
+}

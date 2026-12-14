@@ -1,0 +1,23 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+*.log
+tools/import-readwise/.checkpoint*.json
+tools/import-readwise/out/
+.DS_Store
+.env.production
+out/
+wrangler.production.jsonc
+
+# ---- 不在這個公開 repo 的檔案 ----
+# 維護者的內部文件與自己的正式環境設定，由另一個私有倉庫追蹤（疊加在同一個資料夾，git 目錄是 .private-git）。
+# 自己架設的人不需要這些：照 docs/SETUP.md 產生自己的 wrangler.production.jsonc 即可
+.private-git/
+CLAUDE.md
+SPEC.md
+docs/deploy-runbook.md
+docs/backup-ops.md
+docs/kobo-plan.md
+docs/mcp-plan.md
+docs/archive/

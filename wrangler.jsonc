@@ -1,0 +1,60 @@
+{
+  // JReader Worker：這一份是本機 `wrangler dev` 與測試用的設定（資源 ID 都是假的，本機模擬不需要真的）。
+  // 正式環境另有一份 `wrangler.production.jsonc`（不進版控）：從 `wrangler.production.example.jsonc` 複製後填自己的資源，
+  // 用 `npm run deploy` 部署。架設步驟見 docs/SETUP.md。
+  // **兩份是同一份設定的雙實作**：這裡的 main、compatibility_*、assets、queues、triggers、limits、version_metadata 改了，
+  // 範例檔與自己的正式設定要跟著改（tests/config.test.ts 會比對這一份與範例檔）
+  // Queue 需要 Workers Paid（每月 5 美元）；本機 `wrangler dev` / 測試不受影響。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jreader",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // global_fetch_strictly_public：MCP OAuth 的 CIMD（去抓 AI client 的身分文件）要它防 SSRF（src/oauth.ts）
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  // 部署版本資訊給 GET /api/v1/version（src/version.ts）；tag 由 `npm run deploy` 帶 git commit
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+
+  // 網頁版：public/core/ 是 JRead web core（tools/sync-jread.sh 產生）。三支頁面模板要由 Worker
+  // 插入 host 設定，所以列在 run_worker_first；其餘 JS / 字型直接當靜態檔回（免費、不算 Worker 請求）
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/", "/api/*", "/img/*", "/shares", "/shares/*", "/admin", "/admin/*", "/dashboard", "/core/reader/*.html", "/core/popup/*.html"]
+  },
+
+  "d1_databases": [
+    // database_id 全 0：本機資料照這個 ID 存，改了本機會指向新的空資料庫
+    { "binding": "DB", "database_name": "jreader", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "jreader" }
+  ],
+  // MCP 的 OAuth 授權紀錄（src/oauth.ts）。本機用假 id
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }
+  ],
+  // 語意搜尋（src/semantic.ts）的 ai、vectorize 只寫在正式設定：Vectorize 不能在本機跑、AI 在本機也會打線上
+  //（會計費），所以本機與測試不綁＝語意搜尋關閉。測試用假的 AI / Vectorize 直接呼叫函式（tests/semantic.test.ts）
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jreader-jobs" }],
+    // max_batch_size 5：搬圖工作一篇最多抓 30 張，一批 5 篇約 300 次外部請求＋R2 寫入，留在單次呼叫的上限內
+    "consumers": [{ "queue": "jreader-jobs", "max_retries": 5, "max_batch_size": 5 }]
+  },
+
+  // 每天 UTC 19:00（台灣時間 03:00）：垃圾桶超過 30 天的永久刪除（src/api.ts purgeExpiredTrash）。
+  // Cron Triggers 免費方案就有
+  "triggers": { "crons": ["0 19 * * *"] },
+  // 管理頁「下載備份」（src/admin.ts）一個請求讀全部文章 HTML 並壓縮：本機 6.9K 篇實測 21 秒、R2 讀 6.5K 次。
+  // 預設 CPU 30 秒、子請求 1 萬次不夠留餘裕，放寬（只有用到才計費；Workers Paid 內含每月 3,000 萬 CPU ms）
+  "limits": { "cpu_ms": 300000, "subrequests": 50000 },
+
+  "vars": {
+    // Cloudflare Access（網頁版登入）。本機不用：.dev.vars 的 DEV_TRUST_LOCALHOST 讓 127.0.0.1 視為已登入
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  }
+  // secrets（不寫在這裡，本機放 .dev.vars）：API_TOKEN_HASH＝API token 的 SHA-256 hex，用 tools/make-token.mjs 產生
+}

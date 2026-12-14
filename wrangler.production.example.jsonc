@@ -1,0 +1,77 @@
+{
+  // JReader 正式環境設定的範本。用法（完整步驟見 docs/SETUP.md）：
+  //   cp wrangler.production.example.jsonc wrangler.production.jsonc
+  // 把下面每個 REPLACE_… 換成自己的值，然後 `npm run deploy`。
+  // wrangler.production.jsonc 已在 .gitignore：資源 ID 與網域是你自己環境的資料，不要進公開的版控。
+  //
+  // 與 wrangler.jsonc（本機 / 測試用）是同一份設定的雙實作：main、compatibility_*、assets、queues、triggers、limits、
+  // version_metadata 必須一樣（tests/config.test.ts 會比對），差別只在資源 ID、網域與選用功能
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jreader",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": { "enabled": true },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/", "/api/*", "/img/*", "/shares", "/shares/*", "/admin", "/admin/*", "/dashboard", "/core/reader/*.html", "/core/popup/*.html"]
+  },
+
+  // ---- 網域（選用）----
+  // 不設 routes＝用 Cloudflare 給的 https://jreader.<你的子網域>.workers.dev，JRead 擴充與 App 用 token 就能連。
+  // 要用網頁版（瀏覽器直接開 JReader）就需要自己的網域＋Cloudflare Access（SETUP 第 7 步）；
+  // 公開分享頁要另一個不掛 Access 的網域，並設下面的 SHARE_HOST（SETUP 第 8 步）
+  // "routes": [
+  //   { "pattern": "REPLACE_READER_HOST", "custom_domain": true },
+  //   { "pattern": "REPLACE_SHARE_HOST", "custom_domain": true }
+  // ],
+
+  // ---- 必要資源 ----
+  "d1_databases": [
+    // `npx wrangler d1 create jreader` 印出的 database_id
+    { "binding": "DB", "database_name": "jreader", "database_id": "REPLACE_D1_DATABASE_ID", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "jreader" }
+  ],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jreader-jobs" }],
+    "consumers": [{ "queue": "jreader-jobs", "max_retries": 5, "max_batch_size": 5 }]
+  },
+  "triggers": { "crons": ["0 19 * * *"] },
+  "limits": { "cpu_ms": 300000, "subrequests": 50000 },
+
+  // ---- MCP 的 OAuth（選用；讓 Claude.ai、ChatGPT 用 OAuth 連進來。只用 token 連 MCP 不需要）----
+  // `npx wrangler kv namespace create jreader-oauth` 印出的 id。不用就把整段 kv_namespaces 刪掉
+  "kv_namespaces": [
+    { "binding": "OAUTH_KV", "id": "REPLACE_KV_NAMESPACE_ID" }
+  ],
+
+  // ---- 語意搜尋（選用；Workers AI 依用量計費）----
+  // `npx wrangler vectorize create jreader-chunks --dimensions=1024 --metric=cosine`。不用就把這兩段刪掉
+  "ai": { "binding": "AI" },
+  "vectorize": [
+    { "binding": "VECTORIZE", "index_name": "jreader-chunks" }
+  ],
+
+  "vars": {
+    // Cloudflare Access（網頁版登入，SETUP 第 7 步）。兩個都留空＝不收 Access 登入，只收 token。
+    // 有設的話一定要再設 secret ACCESS_ALLOWED_EMAILS（owner 的登入 email），否則沒有人能用網頁版登入
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+    // 公開分享頁專用網域（SETUP 第 8 步）；沒設＝分享網址是 <主網域>/s/<代碼>
+    // , "SHARE_HOST": "REPLACE_SHARE_HOST"
+    // 沒縮圖的文章用的預設縮圖：自己放進 R2 的 img/<檔名>，或完整的圖片網址；沒設＝不補
+    // , "DEFAULT_THUMB": "img/REPLACE_FILE_NAME.jpg"
+  }
+  // secrets（用 `npx wrangler secret put <名稱> -c wrangler.production.jsonc` 設，不寫在檔案裡）：
+  //   API_TOKEN_HASH          必要。API token 的 SHA-256（node tools/make-token.mjs 產生）
+  //   GEMINI_KEY_SECRET       選用。加密各帳號存在伺服器的 AI 供應商 key；設定後不要換（換了舊的 key 全部解不開）
+  //   ACCESS_ALLOWED_EMAILS   用 Access 時必要。owner 的登入 email，多個用逗號分隔
+  //   RAINDROP_TOKEN          選用。owner 的 Raindrop test token，設了新存的文章會同步到 Raindrop
+}

@@ -1,0 +1,9 @@
+# 複製成 .dev.vars（已 gitignore）給 `wrangler dev` 用
+# 用 `node tools/make-token.mjs` 產生 token 與雜湊
+API_TOKEN_HASH=
+
+# 本機沒有 Cloudflare Access：打 127.0.0.1 的網頁版視為已登入（正式環境不要設）
+DEV_TRUST_LOCALHOST=true
+
+# AI 搜尋：加密各帳號 AI 供應商 key（Gemini / Claude / OpenAI / 相容）的金鑰（本機隨便一串；正式環境是 wrangler secret；名字沿用）
+GEMINI_KEY_SECRET=
