@@ -148,6 +148,19 @@
     const handlers = new Set();
     const undo = [];
 
+    // v3.28.0 除錯記錄：排入 / 送出 / 連不上 / 被拒絕 / 丟棄。只記動作種類與 id，不記標籤名稱與重點文字
+    const dlog = (msg, op, extra, level) => {
+      const L = global.__JReadLogger;
+      if (!L || typeof L.log !== 'function') return;
+      const d = op ? { kind: op.kind, id: op.doc } : {};
+      if (op && op.kind === 'move') d.location = op.location;
+      if (op && op.kind === 'progress') { d.progress = op.value; if (op.auto) d.auto = true; }
+      if (op && op.kind === 'tags') { d.add = (op.add || []).length; d.remove = (op.remove || []).length; }
+      if (op && op.local) d.local = op.local;
+      if (op && op.hl) d.hl = op.hl;
+      try { L.log(level || 'info', 'system', '離線佇列：' + msg, Object.assign(d, extra, { left: mineOps().length })); } catch (_) { /* 記錄不可影響主流程 */ }
+    };
+    const why = (r) => ({ error: (r && r.error) || 'NETWORK', status: r && r.status });
     const offline = () => !!(typeof PC.isDeviceOffline === 'function' && PC.isDeviceOffline());
     const unreachable = (r) => !r || r.error === 'NETWORK' || (typeof PC.isTimeoutResult === 'function' && PC.isTimeoutResult(r));
     const mineOps = () => ops.filter((op) => op.account === account);
@@ -207,7 +220,11 @@
       const added = list.map((op) => put(Object.assign({ account, t: now() }, op)));
       const saved = loaded ? save() : ready.then(() => true);
       return saved.then(async (ok) => {
-        if (!ok) { for (const op of added) removeOp(op); return { ok: false, error: 'STORAGE' }; }
+        if (!ok) {
+          for (const op of added) { removeOp(op); dlog('排入失敗（存不進本機）', op, null, 'error'); }
+          return { ok: false, error: 'STORAGE' };
+        }
+        for (const op of added) dlog('排入', op, { offline: offline() });
         for (const op of list) await patchCaches(op);
         scheduleRetry();
         return { ok: true, queued: true };
@@ -337,6 +354,7 @@
         if (op) {
           // 還沒送出去的：整筆取消。正在送的先做記號，送完補一筆刪除
           if (op.sending) op.cancel = true; else removeOp(op);
+          dlog('取消還沒送的重點', op);
           await save();
           return { ok: true, local: true };
         }
@@ -487,6 +505,7 @@
       await reload(); // 等鎖的期間別的分頁可能已經送完
       let sent = 0;
       let dropped = 0;
+      let refused = 0;
       const tried = new Set();
       for (;;) {
         const live = mineOps().filter((op) => !tried.has(op.rev) && !held.has(op.key))
@@ -499,14 +518,17 @@
         try { r = await SEND[op.kind](op, live); } catch (_) { r = { ok: false, error: 'NETWORK' }; }
         delete live.sending;
         const v = verdict(r);
-        if (v === 'stop') { fails++; break; }
-        if (v === 'skip') { if (live.cancel) { removeOp(live); await save(); } continue; }
+        // 連續失敗只記第一次（重試最久每分鐘一次，全記會把別的記錄擠掉）
+        if (v === 'stop') { if (!fails) dlog('補送中斷，稍後重試', op, why(r), 'warn'); fails++; refused = 0; break; }
+        if (v === 'skip') { refused++; if (!fails) dlog('伺服器暫時拒絕，稍後重試', op, why(r), 'warn'); if (live.cancel) { removeOp(live); await save(); } continue; }
         fails = 0;
         removeOp(op); // 送出途中又改過（rev 不同）的留著，下一圈再送
-        if (v === 'ok') { sent++; await settled(op, live, r); }
-        else { dropped++; if (op.kind === 'hladd') emit({ type: 'hl-rejected', local: op.local, doc: op.doc }); }
+        if (v === 'ok') { sent++; dlog(r.skipped ? '不送（別台之後讀過）' : '已送出', op, { waited: now() - op.t }); await settled(op, live, r); }
+        else { dropped++; dlog('送不成，丟棄', op, why(r), 'error'); if (op.kind === 'hladd') emit({ type: 'hl-rejected', local: op.local, doc: op.doc }); }
         await save();
       }
+      // v3.28.0：整輪只剩伺服器出錯（5xx）的也要拉長重試間隔，原本一直停在 5 秒一次
+      if (refused && !sent && !dropped) fails++;
       if (dropped) toast(_t('有 {n} 項離線時的修改無法同步，文章可能已經刪除或改過', { n: dropped }), 'error');
       return { sent, dropped };
     }

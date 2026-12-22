@@ -30,7 +30,7 @@
   if (w.__jreadWeb) return;
 
   // 打包時由 tools/build-web-core.js 換成實際版本（repo 內的原檔保留 dev 標記）
-  const CORE_VERSION = '3.27.0';
+  const CORE_VERSION = '3.28.0';
   // 公開分享頁的 session sentinel——必須與 popup-core.js HOST_SESSION_TOKEN 逐字相同
   //（forcing：web-host-shim.spec.js）。本檔在 popup-core 之前載入，不能讀它
   const HOST_SESSION_TOKEN = '__jread_host_session__';

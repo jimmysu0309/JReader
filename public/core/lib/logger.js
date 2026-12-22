@@ -23,7 +23,7 @@
 // debounce 中的 pending 會掉（best-effort，與 Shinkansen 同一取捨）；也不保證
 // 記錄順序在跨 context 時嚴格單調（兩端各自的時鐘與 flush 時機不同，靠 t 排序）。
 //
-// 隱私（v1.9.22 review E-10）：save / error 分類不受開關控制、一律落盤，200 筆 ring 可留
+// 隱私（v1.9.22 review E-10）：save / error 分類不受開關控制、一律落盤，500 筆 ring 可留
 // 數週、「複製 JSON」又鼓勵整包貼出去回報——data 內任何 http(s) URL 字串在存入前剝掉
 // query / hash（magic-link token、session id、utm）只留 origin + pathname；通則、不綁
 // 呼叫端，巢狀物件 / 陣列一併掃。
@@ -48,7 +48,7 @@
   // 舊版單一 key `jreadDebugLog`（無後綴）仍被 isPersistKey 認得——升級後讀取端照合併、
   // 清除照清，不留孤兒
   const PERSIST_KEY_PREFIX = 'jreadDebugLog';
-  const PERSIST_MAX = 200;          // 持久化 ring 上限（每個 context 各 200 筆）
+  const PERSIST_MAX = 500;          // 持久化 ring 上限（每個 context 各 500 筆；v3.28.0 起 JReader 動作都記，由 200 調高）
   const FLUSH_MS = 300;             // 批次寫入 debounce（避免每筆都重寫整個陣列）
   const DATA_MAX_CHARS = 2000;      // 單筆結構化資料序列化上限
 
@@ -165,6 +165,15 @@
     return writeQueue;
   }
 
+  // v3.28.0：頁面收掉（導航、關 popup）前把還在 300ms debounce 的那批送出去。第一次真的有記錄才掛，
+  // 一般網頁上沒寫過 log 就不掛。寫入是非同步的，仍是 best-effort
+  let leaveHooked = false;
+  function hookLeave() {
+    if (leaveHooked || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    leaveHooked = true;
+    window.addEventListener('pagehide', () => { flush(); });
+  }
+
   function log(level, category, message, data) {
     const cat = category || 'system';
     const lvl = level || 'info';
@@ -182,6 +191,7 @@
     while (memBuffer.length > MAX_MEM) memBuffer.shift();
     pending.push(entry);
     if (pending.length > PERSIST_MAX) pending.splice(0, pending.length - PERSIST_MAX);
+    hookLeave();
     scheduleFlush();
     if (enabled && typeof console !== 'undefined') {
       const tag = `[JRead][${cat}]`;

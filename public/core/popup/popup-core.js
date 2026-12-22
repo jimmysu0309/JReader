@@ -174,6 +174,63 @@
     try { L.log(level || 'info', 'save', message, data); } catch (_) { /* log 不可影響主流程 */ }
   }
 
+  // ---- 對儲存服務的請求記錄（v3.28.0，Jimmy 2026-12-22「補上記錄」）----------
+  // readwiseRequest（Readwise / JReader 全部請求）與 readFetch（Instapaper 讀取 / 封存）共用，
+  // 之後新增的功能只要走這兩支就會自動記到。
+  //   - 修改類（非 GET）每次都記；讀取類只記失敗
+  //   - 只記動作、文章 id、結果、耗時。網址只留路徑（搜尋字、檔名、標籤都在 query）；body 只記有哪些欄位，
+  //     值只收 LOG_BODY_VALUES 這幾個不含內容的
+  //   - 同一個請求連續同樣失敗（連不上時每分鐘重試）5 分鐘內只記一次，略過幾次寫在下一筆的 repeated
+  const LOG_BODY_VALUES = ['location', 'reading_progress', 'action'];
+  const LOG_REPEAT_MS = 5 * 60 * 1000;
+  const logFails = new Map();
+  function describeRequest(method, url, bodyObj) {
+    const out = { name: String(method || 'GET').toUpperCase(), data: {} };
+    let u = null;
+    try { u = new URL(String(url)); } catch (_) { return out; }
+    let id = '';
+    const path = u.pathname.replace(/\/(documents|update|delete)\/([^/]+)/, (m, kind, seg) => {
+      if (kind === 'documents' && seg === 'batch') return m;
+      try { id = decodeURIComponent(seg); } catch (_) { id = seg; }
+      return '/' + kind + '/{id}';
+    });
+    out.name += ' ' + path;
+    if (!id) id = u.searchParams.get('id') || '';
+    if (!id && bodyObj && typeof bodyObj.parent_id === 'string') id = bodyObj.parent_id; // 新增重點：文章 id 在 body
+    if (id) out.data.id = id;
+    const loc = u.searchParams.get('location');
+    if (loc) out.data.location = loc;
+    if (bodyObj && typeof bodyObj === 'object') {
+      const keys = Object.keys(bodyObj);
+      if (keys.length) out.data.fields = keys;
+      for (const k of LOG_BODY_VALUES) if (typeof bodyObj[k] === 'string' || typeof bodyObj[k] === 'number') out.data[k] = bodyObj[k];
+      if (Array.isArray(bodyObj.ids)) out.data.count = bodyObj.ids.length;
+    }
+    return out;
+  }
+  function logRequest({ method, url, body, read, ok, status, error, ms }) {
+    const L = (typeof globalThis !== 'undefined') && globalThis.__JReadLogger;
+    if (!L || typeof L.log !== 'function') return;
+    try {
+      const d = describeRequest(method, url, body);
+      const key = d.name + '|' + (d.data.id || '');
+      const last = logFails.get(key);
+      if (ok) logFails.delete(key);
+      if (ok && read) return;
+      const data = Object.assign(d.data, { ok: !!ok, status, error, ms });
+      if (!ok) {
+        const why = error + ':' + (status || '');
+        if (last && last.why === why && Date.now() - last.t < LOG_REPEAT_MS) { last.n++; return; }
+        if (logFails.size > 200) logFails.clear();
+        logFails.set(key, { why, t: Date.now(), n: 0 });
+      }
+      if (last && last.n) data.repeated = last.n;
+      // 連不上是環境問題（離線佇列會補送），伺服器拒絕才算錯誤
+      const level = ok ? 'info' : (error === 'NETWORK' || error === 'TIMEOUT') ? 'warn' : 'error';
+      L.log(level, 'system', 'API：' + d.name, data);
+    } catch (_) { /* log 不可影響主流程 */ }
+  }
+
   // ---- fetch 逾時（v1.8.0）-----------------------------------------------
   // 根因（Jimmy 2026-08-20 wheresyoured.at 譯文回報「翻譯後送出去沒反應」）：送出
   // 流程的每一支 fetch 都沒有時限。對端只要不回應（連線掛著不 RST、被其他擴充的
@@ -888,7 +945,7 @@
   //     HTTP；validateReadwiseToken 沒有 429 分類——都是收斂前的既有行為，刻意不統一）
   // 回 { result }（已分類的錯誤，呼叫端直接 return）或 { res }（交給呼叫端判讀）。
   // rateLimitResult 是 function declaration（定義在下方），hoist 後可用。
-  async function readwiseRequest({ token, fetchImpl, precheck, url, method, body, rawBody, keepalive, timeoutMs, defaultTimeoutMs, classify, headers } = {}) {
+  async function readwiseRequest({ token, fetchImpl, precheck, url, method, body, rawBody, keepalive, timeoutMs, defaultTimeoutMs, classify, headers, log } = {}) {
     const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
     if (!f) return { result: { ok: false, error: 'NO_FETCH' } };
     if (!token || typeof token !== 'string' || !token.trim()) {
@@ -897,6 +954,7 @@
     const pre = typeof precheck === 'function' ? precheck() : null;
     if (pre) return { result: pre };
     const opts = { method };
+    let sentBody = null;
     if (keepalive) opts.keepalive = true;
     // v2.6.0：host session（見 HOST_SESSION_TOKEN）不帶 Authorization、讓瀏覽器帶 cookie
     if (token === HOST_SESSION_TOKEN) {
@@ -909,22 +967,34 @@
     if (headers && typeof headers === 'object') Object.assign(opts.headers, headers);
     if (typeof body === 'function') {
       opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body());
+      sentBody = body();
+      opts.body = JSON.stringify(sentBody);
     } else if (rawBody && rawBody.data) {
       // v3.25.0：原樣送出的位元組（上傳檔案）。rawBody＝{ data: Uint8Array, type }
       opts.headers['Content-Type'] = rawBody.type || 'application/octet-stream';
       opts.body = rawBody.data;
     }
+    // v3.28.0：log === false＝呼叫端自己記（送出流程 sendDocument 有更細的 save 記錄）
+    const target = typeof url === 'function' ? url() : url;
+    const t0 = Date.now();
+    const note = (o) => {
+      if (log !== false) logRequest(Object.assign({ method, url: target, body: sentBody, read: !method || method === 'GET', ms: Date.now() - t0 }, o));
+    };
     let res;
     try {
-      res = await fetchWithTimeout(f, typeof url === 'function' ? url() : url, opts,
+      res = await fetchWithTimeout(f, target, opts,
         typeof timeoutMs === 'number' ? timeoutMs : defaultTimeoutMs);
     } catch (networkErr) {
       // v1.8.0：逾時與一般網路錯誤分流——逾時代表「送出去了但沒回音」，
       // 使用者需要的訊息是「再試一次」而不是「檢查網路」
-      if (networkErr && networkErr.jreadTimeout) return { result: { ok: false, error: 'TIMEOUT' } };
+      if (networkErr && networkErr.jreadTimeout) { note({ ok: false, error: 'TIMEOUT' }); return { result: { ok: false, error: 'TIMEOUT' } }; }
+      note({ ok: false, error: 'NETWORK' });
       return { result: { ok: false, error: 'NETWORK', message: String(networkErr && networkErr.message || networkErr) } };
     }
+    note(res.ok ? { ok: true, status: res.status } : {
+      ok: false, status: res.status,
+      error: res.status === 401 || res.status === 403 ? 'AUTH' : res.status === 429 ? 'RATE_LIMIT' : res.status === 404 ? 'NOT_FOUND' : 'HTTP'
+    });
     if (classify !== false) {
       if (res.status === 401 || res.status === 403) {
         return { result: { ok: false, status: res.status, error: 'AUTH' } };
@@ -937,7 +1007,7 @@
   async function saveToReadwise({ token, payload, fetchImpl, timeoutMs } = {}) {
     const r = await readwiseRequest({
       token, fetchImpl, timeoutMs, defaultTimeoutMs: SAVE_FETCH_TIMEOUT_MS,
-      url: READWISE_API_URL, method: 'POST', body: () => payload, classify: false
+      url: READWISE_API_URL, method: 'POST', body: () => payload, classify: false, log: false
     });
     if (r.result) return r.result;
     const res = r.res;
@@ -1010,11 +1080,11 @@
     return body;
   }
 
-  async function saveToJReader({ token, base, payload, fetchImpl, timeoutMs } = {}) {
+  async function saveToJReader({ token, base, payload, fetchImpl, timeoutMs, log } = {}) {
     if (!normalizeApiBase(base)) return { ok: false, error: 'NO_CREDENTIALS' };
     const r = await readwiseRequest({
       token, fetchImpl, timeoutMs, defaultTimeoutMs: SAVE_FETCH_TIMEOUT_MS,
-      url: apiUrl(base, '/api/v1/save'), method: 'POST', body: () => payload
+      url: apiUrl(base, '/api/v1/save'), method: 'POST', body: () => payload, log
     });
     if (r.result) return r.result;
     const res = r.res;
@@ -2103,7 +2173,7 @@
       }
       const sendT0 = Date.now();
       jlog('POST JReader', { bytes: JSON.stringify(body).length, hasSummary: !!body.summary, isTranslated: !!body.is_translated });
-      const res = await saveToJReader({ token: c.token, base: c.base, payload: body, fetchImpl, timeoutMs });
+      const res = await saveToJReader({ token: c.token, base: c.base, payload: body, fetchImpl, timeoutMs, log: false });
       jlog('POST JReader 回應', { ok: !!res.ok, status: res.status, error: res.error, ms: Date.now() - sendT0 },
         res.ok ? 'info' : 'error');
       return res;
@@ -2179,7 +2249,25 @@
   // 原本的錯誤（不改變失敗型態）
   function readFetch(fetchImpl) {
     const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
-    return f ? withFetchTimeout(f, READ_FETCH_TIMEOUT_MS) : undefined;
+    if (!f) return undefined;
+    const timed = withFetchTimeout(f, READ_FETCH_TIMEOUT_MS);
+    // v3.28.0：記錄。Instapaper 全部走 POST，讀取類看端點名稱；文章 id 在表單 body 裡
+    return async (url, opts) => {
+      const t0 = Date.now();
+      const id = new URLSearchParams(opts && typeof opts.body === 'string' ? opts.body : '').get('bookmark_id');
+      const note = (o) => logRequest(Object.assign({
+        method: 'POST', url: id ? url + '?id=' + encodeURIComponent(id) : url,
+        read: /\/(list|get_text)$/.test(String(url)), ms: Date.now() - t0
+      }, o));
+      try {
+        const res = await timed(url, opts);
+        note({ ok: !!res.ok, status: res.status, error: res.ok ? undefined : 'HTTP' });
+        return res;
+      } catch (e) {
+        note({ ok: false, error: e && e.jreadTimeout ? 'TIMEOUT' : 'NETWORK' });
+        throw e;
+      }
+    };
   }
 
   // 列 feed 文件。query 為 feedTab 描述的 query 物件——readwise:{location|tag}、

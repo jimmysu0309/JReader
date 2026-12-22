@@ -1766,7 +1766,7 @@
       }
       inFlight = false;
       flushPendingLayoutLog(); // 封存成功會直接導回清單，同 backToFeed
-      rlog('封存', { id, service, ok: !!(r && r.ok), error: r && r.error, status: r && r.status, ms: Date.now() - archiveT0 },
+      rlog('封存', { id, service, ok: !!(r && r.ok), queued: !!(r && r.queued) || undefined, error: r && r.error, status: r && r.status, ms: Date.now() - archiveT0 },
         (r && r.ok) ? 'info' : 'error');
       flushLog(); // 成功後馬上導回清單，不等 debounce
       if (!r || !r.ok) {

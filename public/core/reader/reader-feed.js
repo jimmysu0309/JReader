@@ -843,6 +843,12 @@
     const NS = global.__JRead;
     const PC = global.__JReadPopup;
     const doc = global.document;
+    // v3.28.0：除錯記錄。網頁版的網址不是擴充頁，自動偵測會落到 content，這裡一律設成 reader
+    const LOG = global.__JReadLogger;
+    if (LOG && typeof LOG.configure === 'function') LOG.configure({ context: 'reader' });
+    const dlog = (msg, data, level) => {
+      try { if (LOG && typeof LOG.log === 'function') LOG.log(level || 'info', 'system', 'Article Feed：' + msg, data); } catch (_) { /* 記錄不可影響主流程 */ }
+    };
     // v3.4.5：App 標記（reader.html 的 html.jr-app 規則：頂端內距縮小——App 的 WebView 上緣已避開
     // 狀態列 / 動態島，再加 32px 內距分頁列離動態島太遠，Jimmy 2026-11-25 回報）
     if (doc && NS && typeof NS.isAppRuntime === 'function' && NS.isAppRuntime()) doc.documentElement.classList.add('jr-app');
@@ -927,6 +933,7 @@
     })).then((s) => {
       if (s && s.theme) doc.documentElement.setAttribute('data-theme', s.theme);
       const { service, creds, ok } = PC.resolveServiceCredentials(s);
+      dlog('進場', { service, linked: !!ok }, ok ? 'info' : 'warn');
       if (!ok) {
         const span = doc.createElement('span');
         // v2.2.5：iOS App 內建 JReader 的憑證來自 App Group 鏡像，鏡像要等 Safari 擴充的
@@ -1030,10 +1037,7 @@
           listed: cfg ? { tabId: cfg.id, docs: docs || [] } : null,
           onDone: () => { loadLocalThumbs(); }, // 下一次畫清單就用得到剛存的縮圖
           PC, RC, service, creds, storage: local, account, tabs, listKeyFor,
-          log: (msg, data) => {
-            const L = global.__JReadLogger; // 列表頁沒載 logger 就不記
-            try { if (L && typeof L.log === 'function') L.log('info', 'system', 'Article Feed：' + msg, data); } catch (_) {}
-          }
+          log: dlog
         });
       }
       // v3.14.0：Progress 分頁長按切換「隱藏封存的文章」（分頁設定 archiveToggle）。預設顯示（v3.1.0 起的行為）
