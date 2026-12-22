@@ -991,7 +991,8 @@
         // 重點留在原位。有字在「沒存回去」的段落裡的重點不動（那段的字沒變，換了反而對不上）
         const failedEls = (built.failed || []).map((f) => f.el);
         const inFailed = (hid) => failedEls.some((el) => el.querySelector('[' + hlAttr + '="' + String(hid).replace(/["\\]/g, '\\$&') + '"]'));
-        const hls = changedHighlights(hlBefore, readHighlights(), inFailed);
+        // v3.27.0：離線畫、還沒補送的重點伺服器還不認得（暫時 id），不送
+        const hls = changedHighlights(hlBefore, readHighlights(), inFailed).filter((h) => !String(h.id).startsWith('local-'));
         if (hls.length) payload.highlights = hls;
       }
       if (c.title != null) payload.title = c.title;

@@ -243,6 +243,8 @@
     try {
       store = await RC.openArticleStore(ctx.storeOpts);
       if (!store) { result.ran = false; return result; }
+      // v3.27.0：標籤總表順便抓一份（reader-outbox 包過的 listJReaderTags 會存起來），離線加標籤時有候選
+      if (typeof PC.listJReaderTags === 'function') { try { await PC.listJReaderTags({ token: creds && creds.token, base: creds && creds.base }); } catch (_) { /* 沒有候選，不影響預載 */ } }
       const ownWrites = typeof RC.readOwnWrites === 'function' ? await RC.readOwnWrites(storage) : {};
       const wanted = [];
       for (const tabId of OFFLINE_TABS) {

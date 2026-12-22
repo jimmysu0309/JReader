@@ -1,11 +1,12 @@
 {
-  "version": "3.26.8",
+  "version": "3.27.0",
   "hostContract": 1,
   "pages": {
     "feed": [
       "lib/host-shim-core.js",
       "lib/web-host-shim.js",
       "lib/i18n.js",
+      "lib/frame-guard.js",
       "content/namespace.js",
       "content/settings-defaults.js",
       "content/toast.js",
@@ -13,6 +14,7 @@
       "content/styler.js",
       "popup/popup-core.js",
       "reader/reader-cache.js",
+      "reader/reader-outbox.js",
       "reader/reader-offline.js",
       "reader/reader-dialog.js",
       "reader/reader-select.js",
@@ -30,6 +32,7 @@
       "lib/web-host-shim.js",
       "lib/logger.js",
       "lib/i18n.js",
+      "lib/frame-guard.js",
       "content/namespace.js",
       "content/settings-defaults.js",
       "content/shortcut-utils.js",
@@ -48,6 +51,7 @@
       "reader/reader-find.js",
       "reader/reader-shortcuts.js",
       "reader/reader-cache.js",
+      "reader/reader-outbox.js",
       "reader/reader-dialog.js",
       "reader/reader-immersive.js",
       "lib/edit-find-replace.js",

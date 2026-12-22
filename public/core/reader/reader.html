@@ -383,7 +383,7 @@
      絕對定位、不佔高度，圓角由 .jr-card 的 overflow:hidden 裁）；讀完＝✓（位置見下方 v3.20.1）。
      設定「顯示閱讀進度」關掉時 applyFeedText 在 <html> 加 jr-hide-progress */
   .jr-card-progress { position: absolute; left: 0; bottom: 0; height: 3px; max-width: 100%; background: var(--link); pointer-events: none; }
-  .jr-card-done { flex: 0 0 auto; margin-left: auto; padding-left: 8px; white-space: nowrap; }
+  .jr-card-done { flex: 0 0 auto; margin-left: auto; padding-left: 8px; white-space: nowrap; color: var(--done-mark, inherit); }
   .jr-card-done-mark { font-weight: 700; }
   /* 沒縮圖時文字欄只有內容寬，副標列的「最右邊」會跟著內容長短跑——有 ✓ 的卡片讓文字欄撐滿 */
   .jr-card-body:has(.jr-card-done) { flex: 1 1 auto; }
@@ -394,8 +394,15 @@
     position: absolute; left: calc(16px + var(--jr-thumb-size) - 24px); top: calc(50% + var(--jr-thumb-size) / 2 - 24px);
     width: 20px; height: 20px; margin: 0; padding: 0; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
-    background: var(--card); color: var(--text); box-shadow: 0 0 0 1px var(--line);
-    font-size: 12px; line-height: 1; pointer-events: none;
+    background: var(--done-bg, var(--card)); color: var(--done-fg, var(--text)); box-shadow: 0 0 0 var(--done-ring, 1px var(--line));
+    font-size: var(--done-size, 12px); line-height: 1; pointer-events: none;
+  }
+  /* v3.27.0（Jimmy 2026-12-22「已讀的勾勾在暗色模式下看不清楚」）：深色主題的圓標底色原本是卡片色（近黑），疊在暗的
+     縮圖上整顆糊掉。改成連結色實心底＋深色 ✓（跟進度細線同色）、外圈用卡片色隔開縮圖；沒縮圖時 ✓ 也用連結色，
+     不再是跟副標一樣的灰字。沒有 data-theme 的那條對應上面 prefers-color-scheme 的深色變數 */
+  :root[data-theme="dark"] .jr-card-done, :root[data-theme="night"] .jr-card-done { --done-bg: var(--link); --done-fg: var(--bg); --done-ring: 2px var(--card); --done-size: 14px; --done-mark: var(--link); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) .jr-card-done { --done-bg: var(--link); --done-fg: var(--bg); --done-ring: 2px var(--card); --done-size: 14px; --done-mark: var(--link); }
   }
   .jr-hide-progress .jr-card-progress, .jr-hide-progress .jr-card-link .jr-card-done { display: none; }
   .jr-card-summary {
@@ -536,6 +543,8 @@
        v3.4.5：floating-icon 例外——iOS App 的列表頁要有 J 圖示（設定入口）；模組在列表頁只對
        App 生效，Safari 擴充 / 網頁版的列表頁一載入就早退 -->
   <script src="../lib/i18n.js"></script>
+  <!-- v3.26.12：防嵌入，排在會畫東西的模組之前（logger / i18n 不畫），見檔頭 -->
+  <script src="../lib/frame-guard.js"></script>
   <script src="../content/namespace.js"></script>
   <script src="../content/settings-defaults.js"></script>
   <script src="../content/toast.js"></script>
@@ -547,6 +556,8 @@
 
   <script src="../popup/popup-core.js"></script>
   <script src="reader-cache.js"></script>
+  <!-- v3.27.0：離線佇列（封存 / 已讀 / 標籤 / 畫重點離線時先記著、連線後補送），須在 reader-feed / reader-article 前 -->
+  <script src="reader-outbox.js"></script>
   <!-- v3.4.5：App 離線閱讀預載（Inbox / Later 前 20 篇），須在 reader-feed 前 -->
   <script src="reader-offline.js"></script>
   <!-- v3.1.0：確認對話框（刪除 / 永久刪除 / 清空垃圾桶），讀 reader-cache 的主題色 -->

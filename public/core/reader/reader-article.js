@@ -602,6 +602,8 @@
     const patch = {};
     if (!cachedDoc.summary && feedDoc.summary) patch.summary = feedDoc.summary;
     if (cachedDoc.location == null && feedDoc.location) patch.location = feedDoc.location;
+    // v3.27.0：標籤以清單快取為準（每次開清單都更新；文章快取是存進去那一刻的，舊版存的沒有這欄）
+    if (Array.isArray(feedDoc.tags)) patch.tags = feedDoc.tags;
     return Object.keys(patch).length ? Object.assign({}, cachedDoc, patch) : cachedDoc;
   }
 
@@ -678,6 +680,9 @@
       const ratio = pos ? Number(pos.ratio) : NaN;
       if (!Number.isFinite(ratio)) return false;
       if (readState && readState.isDone()) return false; // 讀完後不倒回
+      // v3.27.0：畫重點暫時改用捲動版面期間不寫（捲動位置跟頁碼的比例算法不同，短文會被當成讀到文末）
+      const st = ctx && ctx.NS && ctx.NS.state;
+      if (st && st.highlightScroll) return false;
       const r = Math.max(0, Math.min(1, ratio));
       const t = now();
       if (unreadHold) {
@@ -685,13 +690,14 @@
         unreadHold = false;
       }
       if (readState && r >= PROGRESS_DONE_RATIO) {
+        const known = lastSent;
         lastSent = 1;
         lastSentAt = t;
         noteOwnWrite(t);
         noteFeedProgress(1);
         readState.set(true);
         try {
-          Promise.resolve(PC.updateReadingProgress({ service, creds, id, progress: 1 })).catch(() => {});
+          Promise.resolve(PC.updateReadingProgress({ service, creds, id, progress: 1, auto: true, known })).catch(() => {});
         } catch (_) { return false; }
         return true;
       }
@@ -701,12 +707,14 @@
       } else if (delta < PROGRESS_READING_MIN_DELTA || t - lastSentAt < PROGRESS_SYNC_INTERVAL_MS) {
         return false;
       }
+      const known = lastSent;
       lastSent = r;
       lastSentAt = t;
       noteOwnWrite(t);
       noteFeedProgress(r);
       try {
-        Promise.resolve(PC.updateReadingProgress({ service, creds, id, progress: r })).catch(() => {});
+        // auto / known：離線佇列（reader-outbox.js）補送時用來判斷別台有沒有讀過，有就不蓋
+        Promise.resolve(PC.updateReadingProgress({ service, creds, id, progress: r, auto: true, known })).catch(() => {});
       } catch (_) { return false; }
       return true;
     };
@@ -994,6 +1002,12 @@
       // review D-06：tab＝來源分頁 id，A 鍵封存用它查這個分頁可不可封存
       // v3.12.0：hl＝文章重點頁點進來的那條重點 id（進場後跳過去，jumpToHighlight）
       const ctx = { NS, doc, PC, service, creds, backHref, tab: fromTab, jumpHl: params.get('hl') || '' };
+      // v3.27.0：離線佇列。要在讀文章之前啟動——包住 PC 的讀寫函式，並補送上次離線時留下的動作
+      const OB = global.__JReadReaderOutbox;
+      ctx.outbox = OB && RC0 ? OB.start({
+        service, creds, storage: browser.storage.local, PC, RC: RC0,
+        toast: (msg, kind) => { if (NS && NS.toast && typeof NS.toast.show === 'function') NS.toast.show(msg, { kind: kind || 'info', id: 'jr-outbox' }); }
+      }) : null;
       const fetchT0 = Date.now();
       // v3.4.7：這篇存在本機的圖（App 離線預載；沒有就空 Map），永不 reject
       const cachedImages = (c) => (c && c.store && typeof c.store.getImages === 'function'
@@ -1312,8 +1326,9 @@
     const doc = d.doc || global.document;
     const win = d.win || global;
     const HLM = d.HL || global.__JReadReaderHighlights;
+    const ctxOutbox = global.__JReadReaderOutbox && global.__JReadReaderOutbox.current(); // 離線畫的重點補送後 id 會換
     if (!hlId || hlJumpDone || !container || !HLM || !HLM.HL_ATTR) return Promise.resolve(false);
-    const marks = () => Array.from(container.querySelectorAll('[' + HLM.HL_ATTR + ']')).filter((m) => m.getAttribute(HLM.HL_ATTR) === hlId);
+    const marks = () => Array.from(container.querySelectorAll('[' + HLM.HL_ATTR + ']')).filter((m) => { const v = m.getAttribute(HLM.HL_ATTR); return v === hlId || (ctxOutbox && v === ctxOutbox.realId(hlId)); });
     const go = () => {
       const all = marks();
       if (!all.length || hlJumpDone) return false;
@@ -1471,6 +1486,11 @@
     }, () => {});
   }
 
+  function highlightMeta(d) {
+    const m = {};
+    for (const k of ['title', 'author', 'site_name', 'source_url', 'image_url', 'summary', 'saved_at']) if (d && d[k]) m[k] = d[k];
+    return m;
+  }
   function attachHighlights(docData, container, ctx) {
     const HL = global.__JReadReaderHighlights;
     const { NS, doc, PC, service, creds } = ctx;
@@ -1500,6 +1520,9 @@
       return HL.attach({
         doc, win: global, bodyEl, docId: String(docData.id || ''), token: creds.token, base: creds.base,
         PC, NS, storage,
+        // v3.27.0：離線畫的重點還沒送出，標記時要一起疊上去；meta＝離線時文章重點頁列得出標題
+        outbox: ctx.outbox || null,
+        docMeta: highlightMeta(docData),
         // v3.6.0：點既有重點 →「圖卡」
         onTextshot: (id, items) => openTextshot(docData, items, id, { doc, NS, cards: ctx.cards })
       });
@@ -1753,7 +1776,8 @@
         return r;
       }
       done = true;
-      if (RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function') {
+      // v3.27.0：離線排隊的（r.queued）清單快取已由 reader-outbox 移到封存那份，不能整篇拿掉
+      if (!r.queued && RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function') {
         try { await RC.removeFromFeed(storage, RC.accountKey(service, creds), id); } catch (_) {}
       }
       // v3.4.10：文章快取記成封存（淘汰時先刪）。封存後馬上導回清單，等不到合併計時器——直接寫一次
@@ -1766,7 +1790,9 @@
         let session = d.session;
         if (session === undefined) { try { session = global.sessionStorage; } catch (_) { session = null; } }
         const title = docData && docData.title ? String(docData.title) : '';
-        RC.setFeedNotice(session, title ? _t('已封存：{title}', { title: title.length > 40 ? title.slice(0, 40) + '…' : title }) : _t('已封存'), 'success');
+        const text = title ? _t('已封存：{title}', { title: title.length > 40 ? title.slice(0, 40) + '…' : title }) : _t('已封存');
+        const OB = global.__JReadReaderOutbox;
+        RC.setFeedNotice(session, r.queued && OB ? OB.queuedText(text) : text, 'success');
       }
       navigate();
       return r;

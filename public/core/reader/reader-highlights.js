@@ -224,6 +224,42 @@
   }
 
   // 選取範圍 → 落在 root 內的 text node 片段（選取超出 root 的部分自動略過）
+  // v3.27.0：範圍 ↔ 字元位置。重套版面會拆掉再合併文字節點（styler.restore 的 normalize），原本的 Range 會被收成
+  // 一個點——先記成 root 內的字元位置，換好版面再找回來。文字對不上（版面多 / 少了字）就用最近的同一段文字
+  function saveRange(root, range) {
+    const pre = root.ownerDocument.createRange();
+    pre.selectNodeContents(root);
+    try { pre.setEnd(range.startContainer, range.startOffset); } catch (_) { return null; }
+    const text = range.toString();
+    return text ? { start: pre.toString().length, text } : null;
+  }
+  function restoreRange(root, saved) {
+    if (!saved) return null;
+    const full = root.textContent || '';
+    let start = saved.start;
+    if (full.substr(start, saved.text.length) !== saved.text) {
+      let best = -1;
+      for (let i = full.indexOf(saved.text); i !== -1; i = full.indexOf(saved.text, i + 1)) {
+        if (best === -1 || Math.abs(i - saved.start) < Math.abs(best - saved.start)) best = i;
+      }
+      if (best === -1) return null;
+      start = best;
+    }
+    const end = start + saved.text.length;
+    const doc = root.ownerDocument;
+    const range = doc.createRange();
+    const walk = doc.createTreeWalker(root, 4 /* SHOW_TEXT */);
+    let at = 0;
+    let open = false;
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const len = n.data.length;
+      if (!open && start < at + len) { range.setStart(n, start - at); open = true; }
+      if (open && end <= at + len) { range.setEnd(n, end - at); return range; }
+      at += len;
+    }
+    return null;
+  }
+
   function segmentsInRange(root, range) {
     const segs = [];
     if (!root || !range) return segs;
@@ -773,7 +809,104 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       btn.classList.remove('show');
       if (shot) shot.classList.remove('show');
       clearDock();
+      resumePagedSoon();
     }
+
+    // v3.27.0（Jimmy 2026-12-22「劃重點時如果在分頁模式，暫時改為捲動模式，完成後再恢復分頁模式」）：翻頁模式選了字、
+    // 手放開後，版面暫時換成捲動（跟編輯文章同一支 NS.setPagedSuspended，設定本身不動），選取範圍才能跨頁往下拉；
+    // 畫完或取消選取後換回翻頁，停在剛才那段所在的頁。選取的位置在換版面前後保持在畫面同一個高度
+    const PAGED_RESUME_MS = 500;     // 取消選取後等一下再換回：常是要重選，馬上換會來回閃
+    const PRESS_RECHECK_MS = 250;
+    const PRESS_MAX_WAIT = 6;        // iOS 拖選取控制點時收不到放手事件，最多等這麼多次就當作放手了
+    let pagedHeld = false;           // 是這裡把翻頁換掉的
+    let switching = false;           // 換版面中：這段期間的 selectionchange 不是使用者動的
+    let pressing = false;
+    let pressWaits = 0;
+    let resumeTimer = null;
+    let anchorRange = null;          // 換回翻頁時要停在哪一段
+    const paged = () => {
+      const P = NS && NS.pagedMode;
+      return P && typeof P.isInstalled === 'function' && P.isInstalled() ? P : null;
+    };
+    function suspendPaged() {
+      if (pagedHeld || switching || !paged() || typeof NS.setPagedSuspended !== 'function') return;
+      if (pressing && pressWaits < PRESS_MAX_WAIT) {
+        pressWaits++;
+        setTimeout(() => { if (mode === 'create') suspendPaged(); }, PRESS_RECHECK_MS);
+        return;
+      }
+      pressWaits = 0;
+      let range = pendingRange;
+      const saved = range && saveRange(bodyEl, range);
+      if (!saved) return;
+      const topOf = () => {
+        const r = range.getClientRects ? Array.from(range.getClientRects()).find((x) => x.height > 0) : null;
+        return r ? r.top : null;
+      };
+      const before = topOf();
+      pagedHeld = true;
+      switching = true;
+      if (NS.state) NS.state.highlightScroll = true; // 這段期間的捲動位置不寫回閱讀進度（reader-article onPosition）
+      const keepPlace = () => {
+        const after = topOf();
+        if (before != null && after != null && Math.abs(after - before) > 1) win.scrollBy(0, after - before);
+      };
+      Promise.resolve(NS.setPagedSuspended(true)).catch(() => false).then(() => {
+        const sel = doc.getSelection ? doc.getSelection() : null;
+        // 重套期間選取被收掉（見 saveRange）就補回來；使用者這段期間自己選了別的就照他的
+        const lost = !sel || sel.isCollapsed || !sel.rangeCount;
+        range = (lost && restoreRange(bodyEl, saved)) || (sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : range);
+        if (lost && sel && !range.collapsed) {
+          try { sel.removeAllRanges(); sel.addRange(range.cloneRange()); } catch (_) { /* 選取補不回來就算取消 */ }
+        }
+        keepPlace();
+        (win.requestAnimationFrame || ((cb) => setTimeout(cb, 16)))(() => {
+          keepPlace();
+          switching = false;
+          onSelectionMaybeChanged();
+          if (mode !== 'create') resumePagedSoon();
+        });
+      });
+    }
+    // 換回翻頁時對哪一段：剛才選的那段還看得到就用它，捲走了就用畫面中間那段
+    function resumeAnchor() {
+      const vh = win.innerHeight || 0;
+      const seen = (r) => { const b = r && r.getBoundingClientRect ? r.getBoundingClientRect() : null; return !!b && b.height > 0 && b.bottom > 0 && b.top < vh; };
+      if (seen(anchorRange)) return anchorRange;
+      const at = doc.elementFromPoint ? doc.elementFromPoint((win.innerWidth || 0) / 2, vh / 2) : null;
+      if (!at || at === bodyEl || !bodyEl.contains(at)) return anchorRange;
+      const r = doc.createRange();
+      r.selectNodeContents(at);
+      return r;
+    }
+    function resumePagedSoon() {
+      if (!pagedHeld) return;
+      if (resumeTimer) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        // 還在選、正在送、版面還沒換好、或中途開始編輯文章：等這些結束
+        if (mode === 'create' || busy || switching || pressing && pressWaits++ < PRESS_MAX_WAIT || editingArticle()) { resumePagedSoon(); return; }
+        pressWaits = 0;
+        const at = resumeAnchor();
+        const saved = at && saveRange(bodyEl, at);
+        pagedHeld = false;
+        switching = true;
+        Promise.resolve(NS.setPagedSuspended(false)).catch(() => false).then(() => {
+          const P = paged();
+          const anchor = restoreRange(bodyEl, saved);
+          try {
+            const page = P && anchor && typeof P.pageOfRanges === 'function' ? P.pageOfRanges([anchor])[0] : null;
+            if (page != null && typeof P.goToPage === 'function') P.goToPage(page);
+          } catch (_) { /* 對不到頁就停在依捲動比例換算的那頁 */ }
+          anchorRange = null;
+          switching = false;
+          if (NS.state) NS.state.highlightScroll = false;
+        });
+      }, PAGED_RESUME_MS);
+    }
+    const press = (on) => () => { pressing = on; };
+    for (const t of ['touchstart', 'mousedown']) doc.addEventListener(t, press(true), { capture: true, passive: true });
+    for (const t of ['touchend', 'touchcancel', 'mouseup', 'dragend']) doc.addEventListener(t, press(false), { capture: true, passive: true });
 
     const coarse = (() => {
       try { return !!(win.matchMedia && win.matchMedia('(pointer: coarse)').matches); } catch (_) { return false; }
@@ -879,13 +1012,15 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
     // 不是使用者要畫重點（review 2026-12-03 E-15）
     function findOpen() { return doc.documentElement.hasAttribute('data-jread-find-open'); }
     function onSelectionMaybeChanged() {
-      if (busy) return;
+      if (busy || switching) return;
       if (editingArticle() || findOpen()) { if (mode) hide(); return; }
       const cur = currentSelection();
       if (cur) {
         setActive(null);
         pendingRange = cur.range.cloneRange();
+        anchorRange = pendingRange;
         show('create');
+        suspendPaged();
       } else if (mode === 'create') {
         hide();
       }
@@ -907,8 +1042,32 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
     function flushPendingReconcile() {
       if (!pendingReconcile || busy || !cache) return;
       pendingReconcile = false;
-      reconcileHighlights(bodyEl, highlightsForDoc(cache, docId));
+      reconcileHighlights(bodyEl, currentHighlights());
     }
+
+    // v3.27.0：這篇目前該標的重點＝快取＋離線佇列裡還沒送出的新增 / 刪除（reader-outbox.js）
+    const outbox = ctx.outbox || null;
+    function currentHighlights() {
+      const list = highlightsForDoc(cache, docId);
+      return outbox ? outbox.overlayHighlights(list, docId) : list;
+    }
+    const queuedText = (text) => (global.__JReadReaderOutbox ? global.__JReadReaderOutbox.queuedText(text) : text);
+    let cacheRead = false; // storage 裡的快取讀進來了沒（還沒的話讓佇列自己改 storage 那份）
+    if (outbox) outbox.subscribe((ev) => {
+      if (ev.doc !== docId) return false;
+      if (ev.type === 'hl-rejected') { if (activeId === ev.local) hide(); unwrapHighlight(bodyEl, ev.local); return true; }
+      if (ev.type === 'hl-added') {
+        for (const m of marksFor(bodyEl, ev.local)) m.setAttribute(HL_ATTR, ev.id);
+        if (activeId === ev.local) activeId = ev.id;
+        if (!cacheRead) return false;
+        cache = cacheAdd(cache || emptyCache(account), docId, { id: ev.id, content: ev.content, offset: ev.position }, now());
+      } else if (ev.type === 'hl-deleted') {
+        if (!cacheRead) return false;
+        cache = cacheRemove(cache || emptyCache(account), docId, ev.id, now());
+      } else return false;
+      persist();
+      return true;
+    });
 
     async function createFromSelection() {
       if (busy) return;
@@ -932,7 +1091,7 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       btn.setAttribute('aria-busy', 'true');
       let r;
       try {
-        r = await PC.createReaderHighlight(Object.assign({ token, base, parentId: docId, content },
+        r = await PC.createReaderHighlight(Object.assign({ token, base, parentId: docId, content }, ctx.docMeta ? { meta: ctx.docMeta } : {},
           occ ? { occurrence: occ.occurrence, occurrenceTotal: occ.total } : {}));
       } catch (err) {
         r = { ok: false, error: 'NETWORK', message: String(err && err.message || err) };
@@ -942,8 +1101,16 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       if (!r || !r.ok) { toast(errorMessage(r, _t('畫重點'), PC)); flushPendingReconcile(); return null; }
       // range 是 live Range：await 期間背景同步若切開了 text node，它會跟著調整
       wrapSegments(segmentsInRange(bodyEl, range), r.id);
+      // 換回翻頁時對這段重點（包 <mark> 時文字節點被搬動，原本的 range 可能已經收掉）
+      const firstMark = marksFor(bodyEl, r.id)[0];
+      if (firstMark) { anchorRange = doc.createRange(); anchorRange.selectNodeContents(firstMark); }
       try { const sel = doc.getSelection(); if (sel) sel.removeAllRanges(); } catch (_) {}
       hide();
+      if (r.queued) { // 離線：還在佇列裡，補送成功（hl-added）才進快取
+        toast(queuedText(_t('已畫重點')), 'success');
+        flushPendingReconcile();
+        return r.id;
+      }
       cache = cacheAdd(cache || emptyCache(account), docId, { id: r.id, content, offset: typeof r.position === 'number' ? r.position : null }, now());
       flushPendingReconcile();
       persist();
@@ -957,7 +1124,7 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       btn.setAttribute('aria-busy', 'true');
       let r;
       try {
-        r = await PC.deleteReaderDocument({ token, base, id });
+        r = await PC.deleteReaderDocument({ token, base, id, docId });
       } catch (err) {
         r = { ok: false, error: 'NETWORK', message: String(err && err.message || err) };
       }
@@ -966,6 +1133,12 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       if (!r || !r.ok) { toast(errorMessage(r, _t('刪除重點'), PC)); flushPendingReconcile(); return; }
       hide();
       unwrapHighlight(bodyEl, id);
+      if (outbox) unwrapHighlight(bodyEl, outbox.realId(id)); // 送出期間暫時 id 可能已換成真的
+      if (r.queued || r.local) {
+        if (r.queued) toast(queuedText(_t('已刪除重點')), 'success');
+        flushPendingReconcile();
+        return;
+      }
       cache = cacheRemove(cache || emptyCache(account), docId, id, now());
       flushPendingReconcile();
       persist();
@@ -1055,13 +1228,15 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
 
     // 既有重點：先用快取標，再背景同步
     async function sync() {
+      if (outbox) await outbox.ready;
       let stored = null;
       try {
         const got = storage ? await storage.get(CACHE_KEY) : null;
         stored = got && got[CACHE_KEY];
       } catch (_) { stored = null; }
       if (!cache && cacheUsable(stored, account)) cache = stored;
-      if (cache) applyHighlights(bodyEl, highlightsForDoc(cache, docId));
+      cacheRead = true;
+      if (cache || outbox) applyHighlights(bodyEl, currentHighlights());
 
       const full = !cacheUsable(cache, account);
       const startedAt = now();
@@ -1072,7 +1247,7 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       next.local = Object.assign({}, cache && cache.local);
       next = applyLocalOps(next, now());
       cache = next;
-      if (!busy) reconcileHighlights(bodyEl, highlightsForDoc(cache, docId));
+      if (!busy) reconcileHighlights(bodyEl, currentHighlights());
       else pendingReconcile = true;
       await persist();
       return { ok: true, full };
@@ -1084,7 +1259,7 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
 
   const api = {
     HL_ATTR, CACHE_KEY, LOCAL_GRACE_MS, SINCE_SLACK_MS,
-    buildIndex, remapIndexAfterWrap, findMatch, occurrenceOf, markdownToPlain, locateHighlight, segmentsForFlatRange, segmentsInRange, segmentsToText, trimSegmentEdges,
+    buildIndex, remapIndexAfterWrap, findMatch, occurrenceOf, markdownToPlain, locateHighlight, segmentsForFlatRange, segmentsInRange, saveRange, restoreRange, segmentsToText, trimSegmentEdges,
     segmentsAllMarked, wrapSegments, unwrapHighlight, applyHighlights, reconcileHighlights,
     // v2.6.0：唯讀重點（定位＋標記層，公開分享頁用）
     normalizeHighlightList, installMarkStyle, attachReadOnly, READONLY_ATTR,

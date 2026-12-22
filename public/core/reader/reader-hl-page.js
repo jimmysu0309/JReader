@@ -373,6 +373,8 @@
     const toast = env.toast || (() => {});
     const showMsg = env.showMsg || (() => {});
     const hideMsg = env.hideMsg || (() => {});
+    const OBM = win.__JReadReaderOutbox;
+    const OB = (OBM && OBM.current()) || null;
     doc.documentElement.setAttribute('data-jr-view', TAB_ID);
     doc.title = _t('文章重點 — JRead');
     if (tabsEl) tabsEl.hidden = true;
@@ -492,7 +494,8 @@
     }
 
     function setCache(cache) {
-      const next = buildEntries(cache, HL, { service });
+      // v3.27.0：離線畫的 / 刪的重點還沒送出，一起疊上去
+      const next = buildEntries(OB ? OB.overlayHighlightCache(cache) : cache, HL, { service });
       const sig = JSON.stringify(next.map((e) => [e.id, e.meta, e.highlights]));
       entries = next;
       if (sig === lastSig) return false;
@@ -514,6 +517,8 @@
       goBack();
     });
 
+    // 補送完暫時 id 換成真的：重讀快取重畫
+    if (OB) OB.subscribe(() => { sync(); return false; });
     let syncing = null;
     function sync() {
       if (syncing) return syncing;
@@ -539,8 +544,8 @@
     }
 
     // 先畫快取，再背景全量同步
-    HL.readStoredCache(storage, creds.token, creds.base).then((cached) => {
-      if (cached && setCache(cached) && entries.length) { loaded = true; render(); }
+    (OB ? OB.ready : Promise.resolve()).then(() => HL.readStoredCache(storage, creds.token, creds.base)).then((cached) => {
+      if ((cached || OB) && setCache(cached) && entries.length) { loaded = true; render(); }
       sync();
     });
 

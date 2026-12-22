@@ -236,8 +236,12 @@
         return;
       }
       const n = r.data && typeof r.data.updated === 'number' ? r.data.updated : ids.length;
-      if (typeof o.toast === 'function') o.toast(_t('{done}（{n} 篇）', { done, n }), 'success');
-      if (typeof o.invalidate === 'function') { try { await o.invalidate(ids, req); } catch (_) {} }
+      if (typeof o.toast === 'function') {
+        const OB = global.__JReadReaderOutbox; // v3.27.0：離線排隊的註明連線後才同步
+        const text = _t('{done}（{n} 篇）', { done, n });
+        o.toast(r.queued && OB ? OB.queuedText(text) : text, 'success');
+      }
+      if (typeof o.invalidate === 'function') { try { await o.invalidate(ids, req, r); } catch (_) {} }
       exit();
       if (typeof o.refresh === 'function') o.refresh();
     }

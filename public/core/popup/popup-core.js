@@ -2473,6 +2473,93 @@
     }
   }
 
+  // ─── Firefox 資料傳輸同意（v3.26.13）────────────────────────────
+  // Firefox 140 起擴充要宣告會把哪些資料傳出去（manifest 的
+  // data_collection_permissions，由 tools/firefox-build.sh 寫入）。JRead 只有在使用者
+  // 連結稍後閱讀或 AI 服務之後才對外送資料，所以宣告成 optional：安裝時不顯示，
+  // 使用者在設定頁按「同意並繼續」時才由 Firefox 跳出同意視窗（Jimmy 2026-12-14 裁定）。
+  //
+  // 閘門放在 fetch 這一層，不放在各個送出函式：本檔與 lib/instapaper.js、
+  // reader-offline.js 共有十幾處各自取 fetch，逐處檢查一定會漏（工作流原則 5）。
+  // 同步過來的憑證也擋得住——另一台 Firefox 同意過、憑證經 Firefox 帳號同步到這台，
+  // 這台沒同意就一樣送不出去。
+  //
+  // 這條驗「沒同意時對外的 fetch 一律被拒」；不驗 <img> 載圖（不帶使用者資料、
+  // 不在宣告範圍）。Chrome / Safari / App / 網頁版都不是 moz-extension:，整段不啟用。
+  const DATA_CONSENT_TYPES = ['websiteContent', 'browsingActivity', 'authenticationInfo'];
+  const DATA_CONSENT_ERROR = 'JREAD_DATA_CONSENT_REQUIRED';
+  const FIREFOX_EXT_SCHEME = 'moz-extension:';
+
+  // permissions.getAll() 的結果 → 'unsupported'（這個瀏覽器沒有資料同意機制）/
+  // 'granted' / 'missing'
+  function dataConsentState(perms) {
+    if (!perms || !Array.isArray(perms.data_collection)) return 'unsupported';
+    return DATA_CONSENT_TYPES.every((t) => perms.data_collection.includes(t)) ? 'granted' : 'missing';
+  }
+
+  // 這個請求是不是送到擴充以外的地方（http / https 且不是擴充自己的 origin）
+  function isExternalRequest(input, selfOrigin) {
+    let raw = '';
+    try { raw = typeof input === 'string' ? input : String((input && input.url) || input || ''); } catch (_e) { return true; }
+    let u;
+    try { u = new URL(raw, selfOrigin || undefined); } catch (_e) { return true; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return !selfOrigin || u.origin !== selfOrigin;
+  }
+
+  // getState()：回 Promise<'unsupported' | 'granted' | 'missing'>
+  function createConsentGatedFetch(origFetch, getState, selfOrigin) {
+    return function consentGatedFetch(input, init) {
+      if (!isExternalRequest(input, selfOrigin)) return origFetch(input, init);
+      return Promise.resolve().then(getState).then((state) => {
+        if (state === 'missing') throw new TypeError(DATA_CONSENT_ERROR);
+        return origFetch(input, init);
+      });
+    };
+  }
+
+  function consentBrowser(root) {
+    const b = root && root.browser;
+    try {
+      if (!b || !b.runtime || !b.permissions || typeof b.permissions.getAll !== 'function') return null;
+      if (!String(b.runtime.getURL('')).startsWith(FIREFOX_EXT_SCHEME)) return null;
+      return b;
+    } catch (_e) { return null; }
+  }
+
+  function readDataConsentState(root) {
+    const b = consentBrowser(root || globalThis);
+    if (!b) return Promise.resolve('unsupported');
+    // 讀不到時當成沒同意——寧可擋下，不可在不確定時把資料送出去
+    return Promise.resolve().then(() => b.permissions.getAll()).then(dataConsentState, () => 'missing');
+  }
+
+  // 必須在使用者點擊的 handler 裡同步呼叫（Firefox 的限制）。permissions.request 本身也要
+  // 同步發出：包進 Promise.resolve().then() 晚一個 microtask，Firefox 就判定「不在使用者
+  // 手勢內」直接拒絕、同意視窗不會出現（真 Firefox 162 實測，v3.26.13）
+  function requestDataConsent(root) {
+    const b = consentBrowser(root || globalThis);
+    if (!b) return Promise.resolve(true);
+    let p;
+    try { p = b.permissions.request({ data_collection: DATA_CONSENT_TYPES.slice() }); } catch (_e) { return Promise.resolve(false); }
+    return Promise.resolve(p).then((ok) => !!ok, () => false);
+  }
+
+  function installDataConsentGate(root) {
+    const b = consentBrowser(root);
+    if (!b || typeof root.fetch !== 'function' || root.__jreadConsentGate) return false;
+    let cached = null;
+    const getState = () => (cached || (cached = readDataConsentState(root)));
+    const reset = () => { cached = null; };
+    try { b.permissions.onAdded.addListener(reset); b.permissions.onRemoved.addListener(reset); } catch (_e) { /* 沒有事件就每次重讀 */ cached = null; }
+    let selfOrigin = '';
+    try { selfOrigin = new URL(b.runtime.getURL('')).origin; } catch (_e) { /* 留空＝一律當對外 */ }
+    root.fetch = createConsentGatedFetch(root.fetch.bind(root), getState, selfOrigin);
+    root.__jreadConsentGate = true;
+    return true;
+  }
+
+
   const api = {
     sendWithInjectionFallback,
     pickCommandTab,
@@ -2599,12 +2686,23 @@
     READWISE_API_URL,
     READWISE_AUTH_URL,
     GEMINI_MODEL,
-    GEMINI_MAX_CHARS
+    GEMINI_MAX_CHARS,
+    // v3.26.13：Firefox 資料傳輸同意
+    DATA_CONSENT_TYPES,
+    DATA_CONSENT_ERROR,
+    dataConsentState,
+    isExternalRequest,
+    createConsentGatedFetch,
+    installDataConsentGate,
+    readDataConsentState,
+    requestDataConsent
   };
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {
+    // 只在真的跑在瀏覽器裡才裝閘門（node 測試用 createConsentGatedFetch 直接驗）
+    try { installDataConsentGate(typeof globalThis !== 'undefined' ? globalThis : self); } catch (_e) { /* 裝不上＝維持原本的 fetch */ }
     // 瀏覽器端 window / MV3 service worker 的 self 都可讀 globalThis
     const g = (typeof globalThis !== 'undefined') ? globalThis
             : (typeof window !== 'undefined') ? window

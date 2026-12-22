@@ -379,6 +379,9 @@
       if (NS && NS.toast && typeof NS.toast.show === 'function') NS.toast.show(msg, { kind: kind || 'info', id: 'jr-info' });
     });
 
+    // v3.27.0：離線時做的動作（reader-outbox.js）完成文字後面註明連線後才同步
+    const doneMsg = (r, text) => (r && r.queued && global.__JReadReaderOutbox ? global.__JReadReaderOutbox.queuedText(text) : text);
+
     function isCjkDoc() {
       if (/^(zh|ja)/i.test(String(data.language || ''))) return true;
       const text = container ? String(container.textContent || '').slice(0, 2000) : '';
@@ -698,8 +701,9 @@
         return;
       }
       locServer = loc;
-      // 原本那份清單快取不再正確（文章換了資料夾），整篇從 feed 快取拿掉，回清單時重抓
-      if (RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function' && storage) {
+      // 原本那份清單快取不再正確（文章換了資料夾），整篇從 feed 快取拿掉，回清單時重抓。
+      // v3.27.0：離線排隊的（r.queued）快取已由 reader-outbox 改好，不能拿掉——離線沒得重抓
+      if (!r.queued && RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function' && storage) {
         try { await RC.removeFromFeed(storage, RC.accountKey(service, creds), id); } catch (_) {}
       }
       // v3.4.10：文章快取記新位置（淘汰時封存的先刪）
@@ -707,7 +711,7 @@
         RC.noteLocations(RC.accountKey(service, creds), [{ id, location: loc }]);
       }
       if (o.docData) o.docData.location = loc;
-      if (!stale()) toast(doneText(LOCATION_ACTION[loc]) || _t('已移動'), 'success');
+      if (!stale()) toast(doneMsg(r, doneText(LOCATION_ACTION[loc]) || _t('已移動')), 'success');
       if (typeof o.onChanged === 'function') o.onChanged({ kind: 'move', location: loc, doc: Object.assign({}, data) });
     });
     // v3.8.3：設為已閱讀＝閱讀進度寫成 1（Readwise 相容 PATCH /api/v3/update，與位置記憶寫回同一支 PC.updateReadingProgress）
@@ -734,12 +738,12 @@
       touched(['reading_progress']);
       if (o.docData) o.docData.reading_progress = target;
       if (o.readState && typeof o.readState.set === 'function') o.readState.set(!unread, { sent: target });
-      // 清單快取裡這篇的進度已過時：拿掉，回清單時重抓（同搬資料夾）
-      if (RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function' && storage) {
+      // 清單快取裡這篇的進度已過時：拿掉，回清單時重抓（同搬資料夾；離線排隊的不拿掉）
+      if (!r.queued && RC && typeof RC.removeFromFeed === 'function' && typeof RC.accountKey === 'function' && storage) {
         try { await RC.removeFromFeed(storage, RC.accountKey(service, creds), id); } catch (_) {}
       }
       if (opened) render();
-      toast(doneText(unread ? 'unread' : 'read'), 'success');
+      toast(doneMsg(r, doneText(unread ? 'unread' : 'read')), 'success');
       if (typeof o.onChanged === 'function') o.onChanged({ kind: 'progress', doc: Object.assign({}, data) });
     }
 
@@ -754,7 +758,7 @@
     const pushTags = latestOnly(async (stale) => {
       const sending = tags;
       let r;
-      try { r = await PC.setJReaderTags(Object.assign({ id, tags: sending }, rw)); } catch (_) { r = null; }
+      try { r = await PC.setJReaderTags(Object.assign({ id, tags: sending, prev: tagsServer }, rw)); } catch (_) { r = null; }
       if (!r || !r.ok) {
         if (!stale()) { tags = tagsServer; render(); }
         toast(PC.serviceErrorMessage ? PC.serviceErrorMessage(r, { action: _t('更新標籤') }) : _t('更新標籤失敗'), 'error');
@@ -762,8 +766,10 @@
       }
       tagsServer = Array.isArray(r.tags) ? r.tags.map(String) : sending;
       if (!stale()) tags = tagsServer;
+      if (o.docData) o.docData.tags = tagsServer;
       allTags = null; // 下次自動完成重抓（篇數變了、可能多了新標籤）
       render();
+      if (r.queued && !stale()) toast(doneMsg(r, _t('已更新標籤')), 'success');
     });
     function saveTags(next) {
       editGen++;

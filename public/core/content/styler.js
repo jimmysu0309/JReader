@@ -2752,6 +2752,36 @@ html [${ARTICLE_ATTR}="1"] p:not([${INLINE_FLOW_P_ATTR}="1"]) {
   background-color: transparent !important;
   background-image: none !important;
 }
+/* v3.26.10：原文的 <mark> 一律亮黃底＋黑字，所有主題同一套（Jimmy 2026-12-13，coryd.dev
+   作者自己標的重點在閱讀模式看不清楚；選「亮黃、跟自己畫的重點分開」）。
+   根因：上面的 bg strip 把 mark 列在保留名單、底色照留站方值，字色卻由主題規則
+   （與 COLOR_PRESERVE_NOT 的繼承鏈）接管——底色與字色只覆寫一半。coryd 的 mark 是
+   淺色模式淡粉紅、深色模式深紅：深色主題變淺字配淡粉紅底，灰主題遇到站方深紅底
+   變黑字配深紅，兩種都不可讀。
+   修法：底色與字色成對由 JRead 決定，不再保留站方值。JReader 文章頁重用同一份 styler，
+   兩邊一致（之前文章頁沒有站方樣式，吃瀏覽器預設的黃底黑字）。
+   排除 [data-jread-hl]＝使用者自己畫的重點（reader-highlights.js PAGE_CSS 的半透明黃），
+   兩者刻意看得出差別。mark 裡的連結改黑字＋底線（主題連結色疊在亮黃底上對比不夠，
+   只剩顏色一個通道時連結會消失）。
+   站方給 mark 的裝飾（coryd 是紅色底邊＋粗體＋左右內距）一併拿掉，外觀跟 JReader 文章頁
+   （瀏覽器預設 mark）一致：只有黃底黑字。
+   specificity：本規則 (0,4,1)，贏主題字色 (0,1,0)、COLOR_PRESERVE_NOT 繼承鏈 (0,2,n)
+   與主題連結色規則。 */
+[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) {
+  background-color: #ffff00 !important;
+  background-image: none !important;
+  color: #000 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  font-weight: inherit !important;
+  padding: 0 !important;
+}
+[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) * {
+  color: #000 !important;
+}
+[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) a {
+  text-decoration: underline !important;
+}
 /* v0.7.179：後代 text color reset——搭配上面的 background strip。原站 CMS
    banner / hero header 常用「白字 + 彩色背景」設計（CNN opinion-header、
    BBC live-page-header 等），styler strip 背景後白字對白底不可見。

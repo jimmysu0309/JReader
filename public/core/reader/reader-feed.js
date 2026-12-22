@@ -647,7 +647,10 @@
     const current = typeof deps.isCurrent !== 'function' || deps.isCurrent() !== false;
 
     if (result && result.ok) {
-      if (!current) return result;
+      if (!current || result.queued) { // 離線排隊的由呼叫端提示（完成文字要註明連線後才同步）
+        if (current && remove && typeof deps.onEmpty === 'function' && parent && parent.children.length === 0) deps.onEmpty();
+        return result;
+      }
       if (remove) {
         if (typeof deps.onEmpty === 'function' && parent && parent.children.length === 0) deps.onEmpty();
         // v3.1.0：垃圾桶動作卡片離開後也要提示（稍後讀 / 封存照舊不跳，行為不變）
@@ -948,6 +951,9 @@
       }
 
       const tabs = FEED_TABS[service] || FEED_TABS.readwise;
+      // v3.27.0：離線佇列（reader-outbox.js）。包住 PC 的讀寫函式，並補送上次離線時留下的動作
+      const OB = global.__JReadReaderOutbox;
+      if (OB && global.__JReadReaderCache) OB.start({ service, creds, storage: browser.storage.local, PC, RC: global.__JReadReaderCache, toast });
 
       // v3.12.0：文章重點頁（reader.html?tab=highlights，reader-hl-page.js）。整頁交給它，不建分頁列與書庫工具列
       const HP = global.__JReadReaderHlPage;
@@ -969,6 +975,8 @@
       const RC = global.__JReadReaderCache;
       const local = browser.storage.local;
       const account = RC ? RC.accountKey(service, creds) : '';
+      // v3.27.0：離線排隊的動作（r.queued）完成文字後面註明連線後才同步；快取由 reader-outbox 改好，這裡不再拿掉那篇
+      const doneMsg = (r, text) => (r && r.queued && OB ? OB.queuedText(text) : text);
       // 本頁移走過（含進行中）的 id → 影響範圍：'*'＝所有分頁（永久刪除）、或某個分頁 key
       //（Inbox 右滑移到 Later 只離開 Inbox、從垃圾桶還原只離開垃圾桶）、或 EXCEPT_PREFIX + 分頁 key＝
       // 除了那個分頁以外全部（移到垃圾桶：只該出現在垃圾桶）、或 LEFT_FOR_PREFIX + 資料夾（封存，見下）。
@@ -1125,7 +1133,8 @@
             isCurrent: () => actionTabGen === tabGen
           }).then((r) => {
             if (r && r.ok) {
-              if (remove && RC) RC.removeFromFeed(local, account, id, isArchive ? undefined : listKey);
+              if (r.queued) toast(doneMsg(r, isArchive ? DONE.archive : text.done), 'success');
+              else if (remove && RC) RC.removeFromFeed(local, account, id, isArchive ? undefined : listKey);
               const moved = isArchive ? 'archive' : isInbox ? 'new' : (!trashKind && kind === 'later') ? 'later' : '';
               if (moved && RC && typeof RC.noteLocations === 'function') RC.noteLocations(account, [{ id, location: moved }]);
             } else if (remove && removedIds.get(id) === scope) {
@@ -1290,9 +1299,9 @@
           removedIds.delete(String(d.id));
           removedIds.delete(d.id);
           // 各分頁快取裡這篇的位置都過期了：拿掉，回到分頁時由網路結果補回正確的地方
-          if (RC) { try { await RC.removeFromFeed(local, account, d.id); } catch (_) {} }
+          if (RC && !r.queued) { try { await RC.removeFromFeed(local, account, d.id); } catch (_) {} }
           if (kind !== 'trash' && RC && typeof RC.noteLocations === 'function') RC.noteLocations(account, [{ id: d.id, location: TO[kind] }]);
-          toast(done, 'success');
+          toast(doneMsg(r, done), 'success');
           if (hooks && typeof hooks.changed === 'function') hooks.changed(kind === 'trash' ? null : Object.assign({}, d, { location: TO[kind] }));
         }, d);
       }
@@ -1845,7 +1854,7 @@
             const ids = batchIds; batchIds = null;
             return lib.isSearching() ? lib.refreshSearch(ids) : loadList(currentTab || initialTab);
           },
-          invalidate: async (ids, req) => {
+          invalidate: async (ids, req, r) => {
             // review 2026-12-03 D-01：多選批次成功後伺服器已是事實，先前卡片動作留下的遮罩一併作廢
             for (const id of ids) { removedIds.delete(id); removedIds.delete(String(id)); }
             batchIds = ids.slice();
@@ -1854,7 +1863,7 @@
             if (req && req.action === 'move' && typeof RC.noteLocations === 'function') {
               RC.noteLocations(account, ids.map((id) => ({ id, location: req.location })));
             }
-            await RC.removeFromFeed(local, account, ids);
+            if (!(r && r.queued)) await RC.removeFromFeed(local, account, ids);
           }
         });
       }
@@ -1926,8 +1935,8 @@
             if (card) card.classList.remove('is-busy');
             if (!r || !r.ok) { toast(archiveErrorMessage(r, unread ? _t('設為未讀') : _t('設為已閱讀')), 'error'); return; }
             d.reading_progress = target;
-            if (RC) { try { await RC.removeFromFeed(local, account, d.id); } catch (_) {} }
-            toast(unread ? DONE.unread : DONE.read, 'success');
+            if (RC && !r.queued) { try { await RC.removeFromFeed(local, account, d.id); } catch (_) {} }
+            toast(doneMsg(r, unread ? DONE.unread : DONE.read), 'success');
             if (lib && lib.isSearching()) { if (!(typeof lib.isAiMode === 'function' && lib.isAiMode())) lib.refreshSearch(); return; }
             const cfg = currentTab || initialTab;
             if (shown && shown.cfg === cfg) {

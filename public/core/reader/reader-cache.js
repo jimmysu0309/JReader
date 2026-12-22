@@ -41,7 +41,12 @@
   const OFFLINE_RUN_KEY = 'readerOfflinePrefetchAt';
   // v3.17.2：上次「清單上有沒存過的文章、立刻補抓」時那批文章（reader-offline.js CATCHUP_KEY）——清掉快取後同一批也會再補
   const OFFLINE_CATCHUP_KEY = 'readerOfflineCatchUp';
-  const LOCAL_CACHE_KEYS = [FEED_KEY, HIGHLIGHT_KEY, OWN_WRITE_KEY, OFFLINE_RUN_KEY, OFFLINE_CATCHUP_KEY];
+  // v3.27.0：標籤總表快取（離線時加標籤的候選清單；reader-outbox.js 讀寫）
+  const TAGS_KEY = 'readerTagsCache';
+  const LOCAL_CACHE_KEYS = [FEED_KEY, HIGHLIGHT_KEY, OWN_WRITE_KEY, OFFLINE_RUN_KEY, OFFLINE_CATCHUP_KEY, TAGS_KEY];
+  // v3.27.0：離線時做的動作（封存、已讀、標籤、畫重點）等連線後補送的佇列（reader-outbox.js）。是還沒送出的
+  // 使用者資料、不是快取，刻意不列進 LOCAL_CACHE_KEYS——清除快取不能把它清掉
+  const OUTBOX_KEY = 'readerOutbox';
   const FEED_VERSION = 1;
   const DB_NAME = 'jread-reader-cache';
   const DB_VERSION = 2;           // v3.4.7：加 images store
@@ -52,12 +57,14 @@
   const ARTICLE_BUDGET = 300 * 1024 * 1024; // v3.4.7：50M → 300M（Jimmy 2026-11-25）
   const IDB_TIMEOUT_MS = 1500;
 
-  // feed 卡片與文章頁 byline 用得到的欄位；其餘（summary / tags / content…）不存
+  // feed 卡片與文章頁 byline 用得到的欄位；其餘（summary / content…）不存
   const SLIM_FIELDS = ['id', 'title', 'author', 'site_name', 'published_date', 'source_url', 'image_url', 'updated_at',
     // v2.1.0：Readwise 閱讀進度（文章頁走文章快取時，從 feed 快取拿較新的值）
     'reading_progress',
     // v3.4.1：JReader 預設縮圖網址（卡片縮圖載入失敗時換成這張）
-    'default_image_url'];
+    'default_image_url',
+    // v3.27.0（Jimmy 2026-12-22「離線時也無法看到文章的標籤」）：標籤，存成名稱陣列（見 pickFields）
+    'tags'];
   // v3.1.0：feed 清單快取另外多存卡片要顯示的摘要、存入日期、所在資料夾（文章快取不變）。
   // 不存的話回清單時先畫出沒有摘要的舊卡片，新資料簽章又相同、不會重畫，摘要永遠出不來
   // deleted_at：JReader 垃圾桶（文章資訊面板據此顯示「還原 / 永久刪除」）
@@ -282,10 +289,19 @@
     return String(service || 'readwise') + ':' + hashString(raw);
   }
 
+  // Readwise 形狀的 tags（{ key: { name } }）或字串陣列 → 名稱陣列
+  function tagNames(tags) {
+    if (Array.isArray(tags)) return tags.map(String).filter(Boolean);
+    if (tags && typeof tags === 'object') return Object.keys(tags).map((k) => (tags[k] && tags[k].name) || k).filter(Boolean);
+    return [];
+  }
+
   function pickFields(doc, fields) {
     const out = {};
     if (!doc) return out;
     for (const k of fields) {
+      // 標籤：API 給 { key: { name, type, created } }，快取只留名稱。空的也存（[]＝確定沒有標籤，跟「不知道」不同）
+      if (k === 'tags') { if (doc.tags != null) out.tags = tagNames(doc.tags); continue; }
       if (doc[k] != null && doc[k] !== '') out[k] = doc[k];
     }
     return out;
@@ -406,6 +422,7 @@
   // v3.20.0：改清單快取裡某一篇的欄位（所有分頁的同一篇一起改）。文章頁寫回閱讀進度時用：
   // 卡片畫閱讀進度後，回清單先畫的是快取那份——不跟著改的話會先閃出舊進度、背景更新回來才跳成新的。
   // 只收 FEED_FIELDS 裡的欄位；快取裡沒有這篇、或值都沒變就不寫
+  const sameValue = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && JSON.stringify(a) === JSON.stringify(b));
   function patchFeedDoc(storage, account, id, patch) {
     const keys = Object.keys(patch || {}).filter((k) => k !== 'id' && FEED_FIELDS.indexOf(k) >= 0);
     if (id == null || !keys.length) return Promise.resolve(false);
@@ -416,11 +433,50 @@
         if (!e || !Array.isArray(e.docs)) continue;
         for (const d of e.docs) {
           if (!d || String(d.id) !== String(id)) continue;
-          for (const f of keys) if (d[f] !== patch[f]) { d[f] = patch[f]; changed = true; }
+          for (const f of keys) if (!sameValue(d[f], patch[f])) { d[f] = patch[f]; changed = true; }
         }
       }
       return changed;
     });
+  }
+
+  // v3.27.0：離線搬資料夾（封存 / 稍後讀 / 移回 Inbox）。跟連線時不同：不能整篇拿掉（removeFromFeed）等下次重抓——
+  // 離線時沒得重抓，那篇會從所有清單消失。改成移到目的資料夾那份清單的最上面；不看資料夾的清單（Progress、JRead 標籤）
+  // 留在原位、只改所在資料夾。目的清單沒存過就建一份（只有這一篇，連線後換成伺服器的）
+  const FOLDER_TABS = ['new', 'later', 'archive'];
+  function moveInFeed(storage, account, id, location, service) {
+    const dest = location === 'shortlist' ? 'later' : String(location || '');
+    const keyOf = (tab) => String(service) + ':' + tab;
+    const hasTab = (FEED_TABS[service] || []).some((t) => t.id === dest && t.query && t.query.location === dest);
+    return updateFeedCache(storage, account, (cache) => {
+      let hit = null;
+      for (const k of Object.keys(cache.lists)) {
+        const e = cache.lists[k];
+        if (!e || !Array.isArray(e.docs)) continue;
+        for (const d of e.docs) if (d && String(d.id) === String(id)) { d.location = dest; hit = hit || d; }
+      }
+      if (!hit) return false;
+      for (const tab of FOLDER_TABS) {
+        const e = cache.lists[keyOf(tab)];
+        if (tab !== dest && e && Array.isArray(e.docs)) e.docs = e.docs.filter((d) => !d || String(d.id) !== String(id));
+      }
+      if (hasTab) {
+        const e = cache.lists[keyOf(dest)] || (cache.lists[keyOf(dest)] = { t: Date.now(), docs: [] });
+        if (!e.docs.some((d) => d && String(d.id) === String(id))) e.docs.unshift(Object.assign({}, hit));
+      }
+      return true;
+    });
+  }
+
+  // v3.27.0：改兩份快取（清單、文章）裡某一篇的欄位。標籤改了之後離線打開還要是新的
+  function patchCachedDoc(storage, account, id, patch, storeOpts) {
+    return Promise.all([
+      patchFeedDoc(storage, account, id, patch),
+      openArticleStore(storeOpts).then((store) => {
+        if (!store) return false;
+        return Promise.resolve(store.setFields(account, id, patch)).then((ok) => { store.close(); return ok; });
+      }).catch(() => false)
+    ]);
   }
 
   // 文章頁查 feed 快取裡同 id 的 metadata（拿 updated_at 判斷文章快取是否過期）
@@ -652,14 +708,16 @@
 
       // v3.13.1：文章資訊「產生摘要」後改快取裡那篇的摘要（不重寫 HTML、不動 updated_at 與最後開啟時間）。
       // 伺服器補摘要不動 updated_at（同筆記），isStale 判不出來，所以這裡直接改
-      function setSummary(account, id, summary) {
+      function setSummary(account, id, summary) { return setFields(account, id, { summary: String(summary || '') }); }
+      // v3.27.0：改快取裡那篇的幾個欄位（標籤、進度也用；不重寫 HTML 以外的東西、不動 updated_at）
+      function setFields(account, id, fields) {
         return (async () => {
           const key = keyOf(account, String(id));
           const tx = db.transaction([STORE_ARTICLES], 'readwrite');
           const st = tx.objectStore(STORE_ARTICLES);
           const e = await reqToPromise(st.get(key));
           if (!e || !e.doc) return false;
-          st.put(Object.assign({}, e, { doc: Object.assign({}, e.doc, { summary: String(summary || '') }) }));
+          st.put(Object.assign({}, e, { doc: Object.assign({}, e.doc, fields) }));
           await txDone(tx);
           return true;
         })().catch(() => false);
@@ -809,7 +867,7 @@
         })().catch(() => false);
       }
 
-      return { get, put, touch, evict, remove, setLocations, countInLocation, setSummary, usage, clear, keyOf, getImages, putImages, getThumbs, close: () => { try { db.close(); } catch (_) {} } };
+      return { get, put, touch, evict, remove, setLocations, countInLocation, setSummary, setFields, usage, clear, keyOf, getImages, putImages, getThumbs, close: () => { try { db.close(); } catch (_) {} } };
     });
   }
 
@@ -904,10 +962,10 @@
     get SHARED_TAG_LABEL() { return sharedTagLabel(); },
     get RESERVED_TAG_TEXT() { return reservedTagText(); },
     SHARED_TAG, isSharedTag, tagLabel, isReservedTagName,
-    FEED_KEY, HIGHLIGHT_KEY, LOCAL_CACHE_KEYS, DB_NAME, ARTICLE_BUDGET, IDB_TIMEOUT_MS,
+    FEED_KEY, HIGHLIGHT_KEY, TAGS_KEY, OUTBOX_KEY, LOCAL_CACHE_KEYS, DB_NAME, ARTICLE_BUDGET, IDB_TIMEOUT_MS,
     FEED_TABS, isTabArchivable, articleTab, shortenArticleUrl, ARTICLE_TAB_STATE,
     accountKey, slimDoc, feedDoc, formatDay, locationLabel, themeColorsOf, pageThemeColors, sourceUrlOf, openSourceUrl, hostOf, ACTION_DONE, READ_DONE_RATIO, isReadDone, trashKeepDays, TRASH_KEEP_DAYS_FALLBACK, subviewUrl, subviewTab, FEED_FIELDS, setFeedNotice, takeFeedNotice, FEED_NOTICE_KEY, byteSize, withTimeout,
-    readFeed, writeFeed, removeFromFeed, patchFeedDoc, findFeedDoc, feedSignature,
+    readFeed, writeFeed, removeFromFeed, patchFeedDoc, moveInFeed, patchCachedDoc, tagNames, findFeedDoc, feedSignature,
     isStale, planEviction, noteLocations, flushLocations, LOCATION_FLUSH_MS, pickImageUrl, THUMB_PREFIX, openArticleStore, clearArticleStore, articleStoreUsage,
     OWN_WRITE_KEY, OWN_WRITE_MAX, OWN_WRITE_SLACK_MS, readOwnWrites, planOwnWrite
   };

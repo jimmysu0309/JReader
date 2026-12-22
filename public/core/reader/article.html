@@ -65,6 +65,8 @@
        reader-article 模組設成 article（main.js 會先設成 content） -->
   <script src="../lib/logger.js"></script>
   <script src="../lib/i18n.js"></script>
+  <!-- v3.26.12：防嵌入，排在會畫東西的模組之前（logger / i18n 不畫），見檔頭 -->
+  <script src="../lib/frame-guard.js"></script>
   <script src="../content/namespace.js"></script>
   <script src="../content/settings-defaults.js"></script>
   <script src="../content/shortcut-utils.js"></script>
@@ -91,6 +93,8 @@
   <!-- v3.1.0：快速鍵說明（? 鍵） -->
   <script src="reader-shortcuts.js"></script>
   <script src="reader-cache.js"></script>
+  <!-- v3.27.0：離線佇列（封存 / 已讀 / 標籤 / 畫重點離線時先記著、連線後補送），須在 reader-feed / reader-article 前 -->
+  <script src="reader-outbox.js"></script>
   <!-- v3.1.0：確認對話框（文章資訊面板的刪除 / 永久刪除），讀 reader-cache 的主題色 -->
   <script src="reader-dialog.js"></script>
   <!-- v3.5.0：沉浸閱讀（齒輪預設隱藏、點一下畫面切換；原本 App 專屬，搬來三種環境共用） -->

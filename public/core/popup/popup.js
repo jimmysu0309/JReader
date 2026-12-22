@@ -128,9 +128,22 @@ const FROM_FEED = (() => {
 })();
 if (feedTextGroup) feedTextGroup.hidden = !(IS_PANEL && FROM_FEED);
 const FEED_SCALE = { min: 80, max: 150, step: 10 };
-let panelVerified = !IS_PANEL || IS_APP;
+// v3.26.12：補「被嵌入但沒帶 ?panel=1」的缺口。原本非 panel 一律視為已驗證，
+// 惡意網站直接 iframe `chrome-extension://<id>/popup/popup.html`（不帶參數）就落在
+// 這個分支、控制項全部可點。合法的嵌入只有 floating-icon 的浮層（一定帶 ?panel=1）；
+// 工具列 popup 與新分頁開啟都是頂層文件。被嵌入又不是 panel＝永遠不驗證、互動全攔。
+// 讀不到 window.top（跨來源例外）也當作被嵌入。App / 網頁版另有各自的防線（見上）。
+// Safari 不套：擴充頁網址是每次啟動都換的隨機 UUID（網頁猜不到、嵌不了），而且這條
+// 一旦誤判，工具列選單就整個點不動——沒有攻擊面的平台不冒這個險。
+const IS_FRAMED = (() => {
+  try {
+    if (PLATFORM.runtimeKindOf(browser.runtime.getURL('')) === 'safari') return false;
+  } catch (_e) { /* 判不出平台就照一般擴充處理 */ }
+  try { return window.top !== window; } catch (_e) { return true; }
+})();
+let panelVerified = (!IS_PANEL && !IS_FRAMED) || IS_APP;
 if (IS_WEB) panelVerified = true;
-if (IS_PANEL && !IS_APP) {
+if ((IS_PANEL || IS_FRAMED) && !IS_APP) {
   const blockUnverified = (e) => {
     if (!panelVerified) { e.stopPropagation(); e.preventDefault(); }
   };
@@ -144,7 +157,8 @@ if (IS_PANEL && !IS_APP) {
     } catch (_e) { return Promise.resolve(); }
   };
   // SW 冷啟動可能吃掉第一發（登記與握手間 SW 被回收）→ 300ms 後重試一次
-  verifyPanel().then(() => { if (!panelVerified) setTimeout(verifyPanel, 300); });
+  // 只有 panel 才握手：被嵌入又不是 panel 的不送（不讓它消耗同分頁合法浮層的登記）
+  if (IS_PANEL) verifyPanel().then(() => { if (!panelVerified) setTimeout(verifyPanel, 300); });
 }
 
 // v0.8.163：iPad 工具列 popover 高度受限，全展開內容（zoom 1.35 下 ~845px）底部被

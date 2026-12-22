@@ -1049,6 +1049,10 @@
     // 無 layout 量不到 computed display）。與 byline / hero 共用 data-jread-rw-strip。
     const hiddenMarked = (NS && NS.stripHiddenForExport)
       ? NS.stripHiddenForExport(rootEl) : [];
+    // v3.26.9：疊在同一張圖上面的 out-of-flow 副本（click-to-zoom overlay）。要量
+    // computed position 與 rect，在 clone 前標 live；排在 hero / 隱藏子樹之後——in-flow
+    // 那張若已被剝，副本就不算重複、保留
+    const overlayMarked = NS.markOverlayImageTwinsForExport(rootEl);
     // v3.8.9：圖說內靠站方 CSS 隔開、HTML 沒有空白的相鄰兩段字（Wired 圖說與出處）。
     // 要量 layout，在 clone 前標 live；clone 後在標記元素前補空格、還原 live
     const gapMarked = NS.markCaptionInlineGapsForExport(rootEl);
@@ -1063,6 +1067,7 @@
     bylineMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
     heroMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
     hiddenMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
+    overlayMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
     // 0.5 Shinkansen 雙語（dual）模式：只留中文譯文、移除原文（避免同段原文 + 譯文
     //     重複送進 Readwise）。在 clone 上操作、不動 live reader 的雙語顯示。
     //     未翻譯 / 非 dual 頁面為 no-op。邏輯單一資料源在 NS.collapseShinkansenDual。
@@ -1084,6 +1089,10 @@
     // 常是裸 div）、2.6 空殼 prune 之前（搬走圖說後留下的空殼交給 prune）、3 剝標記
     // 之前跑。單一資料源在 NS.semanticizeDivCaptionsForExport
     NS.semanticizeDivCaptionsForExport(clone);
+    // 2.42 包著圖的 <button> 拆殼（v3.26.11）。收件端的安全過濾把 button 連同內容整個刪掉，
+    // 「點開看大圖」按鈕裡的圖會跟著消失（Bloomberg 主圖）。要在 2.6 空殼 prune 之前。
+    // 單一資料源在 NS.unwrapMediaButtonsForExport
+    NS.unwrapMediaButtonsForExport(clone);
     // 2.45 通用「裸 div 段落」標記（v1.7.21）。archive.today 改寫頁 / 部分 CMS
     // 的正文段落是裸 <div>（零 <p>），Readwise Reader 端 sanitizer 剝 inline
     // style、raw 模式（翻譯頁）又不吃站方 stylesheet → 段落全擠在一起
@@ -2558,7 +2567,8 @@
       // （Uncaught TypeError: chrome.runtime.reload is not a function）——
       // 該 API 僅 SW / popup / options page 可呼叫。改透過 sendMessage 給 SW
       // 中繼觸發 reload。
-      if (NS.state.active) exitReaderMode();
+      // v3.26.12：這裡不先退出閱讀模式——SW 過 development install gate 後才
+      // 中繼 exit 回來（商店安裝下任意網頁 dispatch 本 event 不可踢掉閱讀模式）
       safeSendMessage({ type: NS.MSG.JREAD_RELOAD });
     }
   });
