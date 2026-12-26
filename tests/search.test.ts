@@ -224,6 +224,7 @@ describe('GET /api/v1/search', () => {
     const later = await browse('&location=later');
     expect(ids(later)).toEqual(['tb-c', 'tb-a']);
     expect(later.count).toBe(2);
+    expect(ids(await browse('&limit=2.7&offset=1.2'))).toEqual(ids(all).slice(1, 3)); // 小數取整，不是 500
     const p2 = await browse('&limit=2&offset=2');
     expect(ids(p2)).toEqual(['tb-a']);
     expect(p2.count).toBe(3);

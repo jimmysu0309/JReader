@@ -104,6 +104,17 @@ export async function embedDocument(env: SemanticEnv, id: string): Promise<{ chu
   return { chunks: chunks.length };
 }
 
+// 從垃圾桶還原時呼叫：還沒有向量的補排 embed 工作。存入後、embed 工作跑到之前就丟進垃圾桶的文章當時被略過
+//（上面的 skipped: 'trash'），還原後沒有別的地方會再排，會一直不在語意搜尋裡
+export async function queueMissingEmbeds(env: Env, ids: string[]): Promise<void> {
+  if (!semanticEnabled(env) || !ids.length) return;
+  const { results } = await env.DB.prepare(`SELECT id FROM documents WHERE id IN (SELECT value FROM json_each(?))
+    AND deleted_at IS NULL AND html_key IS NOT NULL AND embed_chunks IS NULL`).bind(JSON.stringify(ids)).all<{ id: string }>();
+  for (let i = 0; i < results.length; i += 100) {
+    await env.JOBS.sendBatch(results.slice(i, i + 100).map((r) => ({ body: { type: 'embed' as const, id: r.id } })));
+  }
+}
+
 // 永久刪除文章時呼叫（api.ts purgeDocument）。count＝刪除前的 embed_chunks
 export async function removeEmbeddings(env: SemanticEnv, id: string, count: number | null): Promise<void> {
   if (!semanticEnabled(env) || !count) return;

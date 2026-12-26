@@ -17,7 +17,7 @@
 // 抓不到的圖：記 failed、累計嘗試次數，到 MAX_ATTEMPTS 就不再試，HTML 維持原網址。
 // 測試環境設 MIRROR_IMAGES=off：queue 不真的去外面抓圖（mirror 的測試直接呼叫並注入 fetchImpl）
 
-import { nowIso, sha256Hex, type Env } from './util';
+import { nowIso, readCapped, sha256Hex, type Env } from './util';
 
 export const IMG_PREFIX = 'img/';
 // 沒有縮圖的文章，清單 API 可以回一張預設縮圖（選用）：變數 DEFAULT_THUMB＝R2 裡的 `img/<檔名>`（自己放一張圖進 R2）
@@ -63,7 +63,7 @@ export async function fetchImage(url: string, referer: string | null, fetchImpl:
     let res: Response;
     try {
       res = await fetchImpl(u, {
-        headers: { 'User-Agent': UA, Accept: 'image/avif,image/webp,image/*,*/*;q=0.8', ...(referer ? { Referer: referer } : {}) },
+        headers: { 'User-Agent': UA, Accept: 'image/avif,image/webp,image/*,*/*;q=0.8', ...(referer && /^https?:/i.test(referer) ? { Referer: referer } : {}) }, // 上傳的檔案「網址」是 jreader-file:<指紋>，不當 Referer 送出去
         redirect: 'follow',
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
@@ -76,16 +76,17 @@ export async function fetchImage(url: string, referer: string | null, fetchImpl:
     if (Number(res.headers.get('Content-Length') || 0) > MAX_BYTES) return { ok: false, error: 'TOO_LARGE' };
     // 讀內文時也可能逾時（AbortSignal.timeout 在下載途中觸發）或連線中斷：當作這張圖失敗，
     // 不能丟出去——丟出去會讓整批 Queue 工作重試，其他已抓好的圖也白做（2026-11-24 本機搬圖實測）
-    let body: ArrayBuffer;
+    // 邊讀邊數（readCapped）：對方不給 Content-Length 又很大時，整個讀完才量會吃滿記憶體、連累同一批其他工作
+    let bytes: Uint8Array | null;
     try {
-      body = await res.arrayBuffer();
+      bytes = await readCapped(res.body, MAX_BYTES);
     } catch (e) {
       const err = e as Error;
       return { ok: false, error: `${err?.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK'} ${String(err?.message ?? e).slice(0, 80)}` };
     }
-    if (body.byteLength > MAX_BYTES) return { ok: false, error: 'TOO_LARGE' };
-    if (!body.byteLength) return { ok: false, error: 'EMPTY' };
-    return { ok: true, body, contentType: type };
+    if (!bytes) return { ok: false, error: 'TOO_LARGE' };
+    if (!bytes.byteLength) return { ok: false, error: 'EMPTY' };
+    return { ok: true, body: bytes.buffer as ArrayBuffer, contentType: type };
   };
   const first = await tryOne(url);
   if (first.ok) return first;
@@ -139,21 +140,33 @@ async function knownImages(env: Env, urls: string[]): Promise<Map<string, ImgRow
   return out;
 }
 
-// 改寫 HTML：搬好的 src 換成 /img/<檔名>，並拿掉 srcset、sizes、<picture> 的 <source>
+// 改寫 HTML：搬好的 src 換成 /img/<檔名>，並拿掉 srcset、sizes、所在 <picture> 的 <source>
 export async function rewriteImages(html: string, map: Map<string, string>): Promise<string> {
   if (!map.size) return html;
+  const srcOf = (el: Element) => (el.getAttribute('src') || '').trim().replace(/&amp;/g, '&');
+  // <source> 排在 <img> 前面，讀到它時還不知道這個 <picture> 的圖搬了沒：先掃一趟記下哪幾個 <picture> 的圖搬好了，
+  // 第二趟只拿掉那幾個的 <source>。沒搬成的要留著——它的 <source> 常是唯一還能顯示的來源
+  const done = new Set<number>();
+  if (/<picture\b/i.test(html)) {
+    let n = -1;
+    await new HTMLRewriter()
+      .on('picture', { element() { n++; } })
+      .on('picture img', { element(el) { if (map.has(srcOf(el))) done.add(n); } })
+      .transform(new Response(html)).text();
+  }
+  let p = -1;
   return new HTMLRewriter()
+    .on('picture', { element() { p++; } })
     .on('img', {
       element(el) {
-        const src = (el.getAttribute('src') || '').trim().replace(/&amp;/g, '&');
-        const key = map.get(src);
+        const key = map.get(srcOf(el));
         if (!key) return;
         el.setAttribute('src', '/' + key);
         el.removeAttribute('srcset');
         el.removeAttribute('sizes');
       },
     })
-    .on('picture source', { element(el) { el.remove(); } })
+    .on('picture source', { element(el) { if (done.has(p)) el.remove(); } })
     .transform(new Response(html)).text();
 }
 

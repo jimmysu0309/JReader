@@ -4,7 +4,7 @@
 //（官方文件 d1/best-practices/import-export-data「Known limitations」）。所以走自己的端點：
 //   - 表：TABLES 這幾張逐批讀出 / 寫回（search_*、d1_migrations 不備份：搜尋索引還原後重建、
 //     migration 由目標環境自己 apply）
-//   - R2：列出 key、逐一下載 / 上傳（目前只有 html/ 文章內容）
+//   - R2：列出 key、逐一下載 / 上傳（整個 bucket：文章 HTML、圖片、上傳的原檔、編輯留的舊版）
 //   - 搜尋索引：還原後分批重建（reindex）
 //
 // 「寫入文件只有一條路 src/store.ts」的例外：還原是把備份當時的狀態原封不動放回去（含 updated_at、

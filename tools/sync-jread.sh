@@ -37,6 +37,6 @@ rtmp=$(mktemp -d)
 trap 'rm -rf "$tmp" "$rtmp"' EXIT
 rsync -a --delete --checksum --temp-dir="$rtmp" "$tmp"/ public/core/
 # Safari 喜好項目／iOS 主畫面用的 180px 圖示（src/web.ts ICON_LINK）：web core 沒帶，從 JRead 的官網素材複製（只讀不改 JRead）
-touch_icon="$(dirname "$0")/../../JRead/docs/apple-touch-icon.png"
+touch_icon="../JRead/docs/apple-touch-icon.png"   # 相對專案根（上面已經 cd 過去）
 if [ -f "$touch_icon" ]; then cp "$touch_icon" public/apple-touch-icon.png; cp "$touch_icon" public/apple-touch-icon-precomposed.png; else echo "注意：找不到 $touch_icon，public/apple-touch-icon*.png 沿用舊的"; fi
 echo "已更新 public/core 到 JRead web core $ver（hostContract $contract）"

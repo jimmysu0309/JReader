@@ -83,6 +83,10 @@ describe('fileTypeOf / 轉換（純函式）', () => {
     expect(a.html).toContain('<h1>內文裡的大標</h1>');
     expect(a.html).toContain('<strong>粗體</strong>');
     expect(a.html).toContain('<li>一</li>');
+    // 標題後面一長串空白再接字：不能卡在 regex 回溯（原本 4000 個空白要 9 秒）
+    const t0 = Date.now();
+    expect(markdownToArticle(`# 標題${' '.repeat(20000)}尾巴 ##\n\n內文`, 'x.md').title).toBe(`標題${' '.repeat(20000)}尾巴`);
+    expect(Date.now() - t0).toBeLessThan(1000);
     const b = markdownToArticle('\n# 第一個標題 #\n\n內文\n\n# 第二個\n', 'x.md');
     expect(b.title).toBe('第一個標題');
     expect(b.html).not.toContain('第一個標題');

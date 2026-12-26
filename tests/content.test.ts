@@ -94,8 +94,8 @@ describe('PUT /api/v1/documents/:id/content', () => {
 
   it('送回來的本站 /img/ 絕對網址改回相對路徑；外部圖照舊', async () => {
     const { id } = await saveDoc();
-    await put(id, { html: `<p>x</p><img src="${BASE}/img/abc.webp"><img src="https://other.example/a.png">` });
-    expect(await stored(id)).toBe('<p>x</p><img src="/img/abc.webp"><img src="https://other.example/a.png">');
+    await put(id, { html: `<p>x</p><img src="${BASE}/img/0123456789abcdef0123456789abcdef.webp"><img src="https://other.example/a.png">` });
+    expect(await stored(id)).toBe('<p>x</p><img src="/img/0123456789abcdef0123456789abcdef.webp"><img src="https://other.example/a.png">');
   });
 
   it('400 / 404 / 413', async () => {

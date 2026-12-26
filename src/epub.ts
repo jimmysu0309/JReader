@@ -22,7 +22,7 @@ import { parseHTML } from 'linkedom';
 import { ZipWriter } from './zip';
 import { IMG_PREFIX } from './images';
 import { t } from './i18n';
-import type { Env } from './util';
+import { readCapped, type Env } from './util';
 
 export const EPUB_IMG_PREFIX = 'img-epub/';
 export const EPUB_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -92,14 +92,14 @@ async function fetchImageBytes(url: string, referer: string | null, accept: stri
     await res.body?.cancel().catch(() => {});
     return { ok: false, tooLarge: true, error: 'TOO_LARGE' };
   }
-  let bytes: Uint8Array;
+  let bytes: Uint8Array | null;
   try {
-    bytes = new Uint8Array(await res.arrayBuffer());
+    bytes = await readCapped(res.body, EPUB_MAX_IMAGE_BYTES); // 邊讀邊數，超過就停（不靠 Content-Length）
   } catch (e) {
     return { ok: false, error: `NETWORK ${String((e as Error)?.message ?? e).slice(0, 80)}` };
   }
+  if (!bytes) return { ok: false, tooLarge: true, error: 'TOO_LARGE' };
   if (!bytes.length) return { ok: false, error: 'EMPTY' };
-  if (bytes.length > EPUB_MAX_IMAGE_BYTES) return { ok: false, tooLarge: true, error: 'TOO_LARGE' };
   return { ok: true, bytes, type: typeOf(bytes, res.headers.get('Content-Type')) };
 }
 

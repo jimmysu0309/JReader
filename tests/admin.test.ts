@@ -174,7 +174,7 @@ describe('prefetchOrdered', () => {
 describe('下載備份 zip', () => {
   it('內容是自己的文章、重點、HTML、目錄頁；格式正確', async () => {
     const b = await newUser('丁');
-    const d = await saveDoc({ title: '丁的第一篇', tags: ['讀書'], html: '<p>第一段文字。</p><img src="/img/abc.jpg">' }, b.token);
+    const d = await saveDoc({ title: '丁的第一篇', tags: ['讀書'], html: '<p>第一段文字。</p><img src="/img/0123456789abcdef0123456789abcdef.jpg">' }, b.token);
     await saveDoc({ title: '丁的第二篇' }, b.token);
     await api('/api/v3/save/', { token: b.token, method: 'POST', json: { parent_id: d.id, content: '第一段文字' } });
     const r = await api(`/admin/backup?user=${b.id}`, { token: b.token });
@@ -190,7 +190,7 @@ describe('下載備份 zip', () => {
     expect(first.html_file).toBe(`html/${d.id}.html`);
     expect(first).not.toHaveProperty('html_key');
     expect(files.get('highlights.jsonl')!.trim().split('\n')).toHaveLength(1);
-    expect(files.get(`html/${d.id}.html`)).toContain('src="../img/abc.jpg"'); // 含圖片：改成 zip 內的相對路徑
+    expect(files.get(`html/${d.id}.html`)).toContain('src="../img/0123456789abcdef0123456789abcdef.jpg"'); // 含圖片：改成 zip 內的相對路徑
     expect(files.get('index.html')).toContain('丁的第二篇');
     expect(JSON.parse(files.get('manifest.json')!).counts).toEqual({ documents: 2, highlights: 1, images: 0 });
   });

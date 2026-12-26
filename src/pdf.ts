@@ -90,7 +90,7 @@ const CJK = /[⺀-鿿豈-﫿＀-￯　-〿]/;
 const isCjk = (ch: string | undefined) => !!ch && CJK.test(ch);
 // 句子結束的標點（後面可以跟引號、括號）
 const TERMINAL = /[。！？!?\.．：:；;…」』）)\]"”’]$/;
-const BULLET = /^(?:[•‧·▪■□●○◆◇➤►▶\-–—*]\s|\(?\d{1,3}[.)、]\s?|[（(][一二三四五六七八九十\d]{1,3}[)）]|[一二三四五六七八九十]{1,3}、)/;
+const BULLET = /^(?:[•‧·▪■□●○◆◇➤►▶\-–—*]\s|\(?\d{1,3}[.)、](?!\d)\s?|[（(][一二三四五六七八九十\d]{1,3}[)）]|[一二三四五六七八九十]{1,3}、)/;
 
 interface Line { text: string; x0: number; x1: number; y: number; h: number; page: number }
 

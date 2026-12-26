@@ -61,5 +61,7 @@ describe('POST /api/v1/documents/batch', () => {
     expect((await batch({ ids: [a.id], action: 'explode' })).status).toBe(400);
     expect((await batch({ ids: [a.id], action: 'move', location: 'feed' })).status).toBe(400);
     expect((await batch({ ids: [a.id], action: 'tag', tag: '  ' })).status).toBe(400);
+    // jshared 跟著分享狀態走，手動加上去會拿不掉（整組覆蓋標籤的路不刪它）
+    expect((await batch({ ids: [a.id], action: 'tag', tag: 'JShared' })).status).toBe(400);
   });
 });

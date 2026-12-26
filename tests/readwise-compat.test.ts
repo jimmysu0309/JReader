@@ -126,6 +126,17 @@ describe('GET /api/v3/list/', () => {
 describe('GET /api/v3/list/?in_progress=true（Progress 分頁）', () => {
   const setProgress = (id: string, v: number) => api(`/api/v3/update/${id}/`, { method: 'PATCH', json: { reading_progress: v } });
 
+  it('進度只收數字或數字字串：空字串、陣列、布林、null 都 400（Number 轉出來是 0，不擋會把進度歸零）', async () => {
+    const a = await saveDoc();
+    expect((await setProgress(a.id, 0.4)).status).toBe(200);
+    for (const bad of ['', '  ', [], [0.5], true, null, 'abc', 1.5]) {
+      expect((await api(`/api/v3/update/${a.id}/`, { method: 'PATCH', json: { reading_progress: bad } })).status).toBe(400);
+    }
+    expect((await api(`/api/v3/update/${a.id}/`, { method: 'PATCH', json: { reading_progress: '0.6' } })).status).toBe(200);
+    const row = await env.DB.prepare('SELECT reading_progress FROM documents WHERE id = ?').bind(a.id).first<{ reading_progress: number }>();
+    expect(row!.reading_progress).toBe(0.6);
+  });
+
   it('寫進度會記 last_read_at（回成 last_opened_at）；只列打開過、沒讀完的（從沒打開的不列；封存的也列，2026-11-25；封存的讀完也列，2026-11-28），最近讀的在前', async () => {
     const a = await saveDoc();
     const b = await saveDoc();

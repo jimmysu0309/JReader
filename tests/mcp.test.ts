@@ -124,6 +124,16 @@ describe('MCP（Token 認證）', () => {
     expect((await tool('append_note', { id: empty.id, text: '第一則' })).data.notes).toBe('第一則');
   });
 
+  it('add_tags 不收 jshared（跟著分享狀態走，手動加上去會拿不掉）；append_note 超過筆記上限回錯誤、原筆記不動', async () => {
+    const d = await saveDoc();
+    expect((await tool('add_tags', { id: d.id, tags: ['JShared'] })).isError).toBe(true);
+    expect((await tool('add_tags', { id: d.id, tags: ['jshared', '研究'] })).data.tags).toEqual(['研究']);
+    await api(`/api/v3/update/${d.id}/`, { method: 'PATCH', json: { notes: 'x'.repeat(19_995) } });
+    expect((await tool('append_note', { id: d.id, text: '超過上限的一段' })).isError).toBe(true);
+    const doc = await (await api(`/api/v3/list/?id=${d.id}`)).json<{ results: { notes: string }[] }>();
+    expect(doc.results[0].notes).toBe('x'.repeat(19_995));
+  });
+
   it('寫入工具對垃圾桶裡的文章回錯誤', async () => {
     const d = await saveDoc();
     await api(`/api/v1/documents/${d.id}/trash`, { method: 'POST' });

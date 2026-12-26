@@ -207,8 +207,8 @@ export async function aiSettingsPut(req: Request, env: Env): Promise<Response> {
   const provider = parseProvider(body?.provider);
   if (!provider) return jsonRes({ error: 'INVALID_PAYLOAD', detail: t('provider 要是 gemini / claude / openai / compatible') }, 400);
   const rawBase = typeof body?.base_url === 'string' ? body.base_url.trim() : '';
-  const baseUrl = rawBase ? normalizeBaseUrl(rawBase) : '';
-  if (baseUrl === null) return jsonRes({ error: 'INVALID_PAYLOAD', detail: t('base_url 要是 https 網址') }, 400);
+  const sentBase = rawBase ? normalizeBaseUrl(rawBase) : '';
+  if (sentBase === null) return jsonRes({ error: 'INVALID_PAYLOAD', detail: t('base_url 要是 https 網址') }, 400);
   const models: Partial<Record<AiProvider, string>> = {};
   for (const p of AI_PROVIDER_IDS) {
     const m = cleanModel(body?.models?.[p]);
@@ -216,6 +216,9 @@ export async function aiSettingsPut(req: Request, env: Env): Promise<Response> {
   }
   const me = uidOf(env);
   const stored = await getStoredAi(env, me);
+  // base_url 空白比照空白的 key：沿用伺服器上的。JRead 設定頁沒填相容服務時送的是空字串，照單全收會把只在總覽頁
+  // 設過的相容服務網址清掉，連帶被 compatKeyOrphaned 當成換了主機、把 key 也刪掉
+  const baseUrl = sentBase || stored.baseUrl;
   const fresh: Partial<Record<AiProvider, string>> = {};
   for (const p of AI_PROVIDER_IDS) {
     const k = typeof body?.keys?.[p] === 'string' ? body.keys[p].trim().slice(0, 300) : '';

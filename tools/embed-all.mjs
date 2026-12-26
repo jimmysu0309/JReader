@@ -37,6 +37,7 @@ const line = (s) => `算好 ${s.done} 篇（共 ${s.chunks} 段）、還沒算 $
 const ai = process.argv.indexOf('--after');
 const startAfter = ai > 0 ? process.argv[ai + 1] : '';
 const mode = ai === 2 ? undefined : process.argv[2];
+if (mode !== undefined && mode !== 'status' && mode !== 'redo') { console.error(`不認得的子指令「${mode}」。用法：embed-all.mjs [status|redo] [--after <id>]`); process.exit(2); }
 const first = await call('/api/v1/embed/status');
 if (!first.enabled) { console.error('伺服器的語意搜尋沒開（沒綁 AI / VECTORIZE）'); process.exit(1); }
 if (mode === 'status') { console.log(line(first)); process.exit(0); }

@@ -7,7 +7,7 @@ import { parseHTML } from 'linkedom';
 import { fillLeadImage, relocateHighlights, storeHtml, writeTextStats } from './store';
 import { indexDocument } from './search';
 import { findPublishedDate, normalizeDate } from './published-date';
-import { nowIso, type Env } from './util';
+import { nowIso, readCapped, type Env } from './util';
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -67,16 +67,24 @@ async function download(url: string): Promise<string> {
   if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) throw new PermanentFetchError(`HTTP_${res.status}`);
   if (!res.ok) throw new Error(`HTTP_${res.status}`); // 5xx、429：讓 Queue 重試
   if (type && !type.includes('html') && !type.includes('xml')) throw new PermanentFetchError('UNSUPPORTED_TYPE');
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength > MAX_BYTES) throw new PermanentFetchError('TOO_LARGE');
-  const charset = /charset=([\w-]+)/.exec(type)?.[1] || 'utf-8';
-  try { return new TextDecoder(charset).decode(buf); } catch { return new TextDecoder().decode(buf); }
+  if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) { await res.body?.cancel().catch(() => {}); throw new PermanentFetchError('TOO_LARGE'); }
+  const buf = await readCapped(res.body, MAX_BYTES);
+  if (!buf) throw new PermanentFetchError('TOO_LARGE');
+  // 編碼：標頭有寫照標頭；沒寫看開頭的 <meta charset> / http-equiv（舊站常只寫在這裡）；都沒有當 UTF-8。
+  // 這個編碼 Workers 解不了就標失敗——硬當 UTF-8 解會存下整篇亂碼還標成 ready、進搜尋索引
+  const charset = /charset=["']?([\w-]+)/.exec(type)?.[1]
+    || /<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i.exec(new TextDecoder('latin1').decode(buf.subarray(0, 2048)))?.[1]
+    || 'utf-8';
+  try { return new TextDecoder(charset).decode(buf); } catch { throw new PermanentFetchError('UNSUPPORTED_ENCODING'); }
 }
 
-// Queue job：抓一篇。回 true＝處理完（成功或永久失敗），throw＝暫時失敗要重試
+// Queue job：抓一篇。正常結束＝處理完（成功或永久失敗），throw＝暫時失敗要重試
 export async function fetchArticleJob(env: Env, id: string, lastAttempt: boolean): Promise<void> {
   const doc = await env.DB.prepare('SELECT id, url, status FROM documents WHERE id = ?').bind(id).first<{ id: string; url: string; status: string }>();
   if (!doc || doc.status !== 'processing') return;
+  // 最後一次：先標失敗再試，成功了下面會改回 ready。超大頁面讓抽主文超過 CPU / 記憶體上限時整個呼叫被硬切，
+  // 沒有程式碼能接住；不先標，這篇會永遠停在 processing
+  if (lastAttempt) await env.DB.prepare("UPDATE documents SET status = 'failed' WHERE id = ?").bind(id).run();
   const markFailed = async (reason: string) => {
     console.log('[jreader] 抓網頁失敗', id, doc.url, reason);
     await env.DB.prepare("UPDATE documents SET status = 'failed', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
@@ -90,7 +98,9 @@ export async function fetchArticleJob(env: Env, id: string, lastAttempt: boolean
   }
   if (!extracted) return markFailed('READABILITY_EMPTY');
   const stored = await storeHtml(env, id, extracted.html, doc.url);
-  await env.DB.prepare(`UPDATE documents SET status = 'ready', html_key = ?, word_count = ?,
+  // status 最後才改成 ready：中間任何一步失敗，Queue 重試進來看到的還是 processing，會整個重做；
+  // 先標 ready 的話重試直接略過，字數、重點位置、搜尋索引就永遠沒補
+  await env.DB.prepare(`UPDATE documents SET html_key = ?, word_count = ?,
       title = COALESCE(title, ?), author = COALESCE(author, ?), site_name = COALESCE(?, site_name),
       summary = COALESCE(summary, ?), language = COALESCE(language, ?), published_date = COALESCE(published_date, ?),
       image_url = COALESCE(image_url, ?), updated_at = ? WHERE id = ?`)
@@ -100,4 +110,5 @@ export async function fetchArticleJob(env: Env, id: string, lastAttempt: boolean
   await fillLeadImage(env, id, stored.leadImage); // og:image 沒有才用內文第一張圖
   await relocateHighlights(env, id, stored.text);
   await indexDocument(env, id, stored.text);
+  await env.DB.prepare("UPDATE documents SET status = 'ready' WHERE id = ?").bind(id).run();
 }

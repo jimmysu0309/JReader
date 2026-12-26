@@ -1,7 +1,8 @@
 // 文章的舊版本（src/versions.ts；JRead 3.11.0「復原上一版」「回到原文」）
 // 驗：第一次修改前存原文、每次修改前存上一版；原文之後不被覆寫；只改標題也存；版本清單；復原上一版（HTML、標題、
 //     重點文字都換回、重點照樣定位、搜尋索引跟著換）；復原後目前的內容變成上一版（可以再復原回來）；回到原文；
-//     沒有舊版 404 NO_VERSION、種類不對 400、別的帳號 404（tests/users.test.ts）；永久刪除文章時舊版一起刪
+//     沒有舊版 404 NO_VERSION、種類不對 400、別的帳號 404（tests/users.test.ts）；永久刪除文章時舊版一起刪；
+//     備份還原回來的舊版（R2 沒有 customMetadata）時間讀檔案內容的 saved_at
 // 不驗：向量重算（Queue）、備份工具往返（舊版就是 R2 的一般物件，tests/backup.test.ts 驗列出與上傳）
 
 import { env } from 'cloudflare:test';
@@ -91,5 +92,18 @@ describe('舊版本', () => {
     expect((await api(`/api/v1/documents/${id}`, { method: 'DELETE' })).status).toBe(204);
     expect(await env.BUCKET.head(versionKey(id, 'original'))).toBeNull();
     expect(await env.BUCKET.head(versionKey(id, 'previous'))).toBeNull();
+  });
+
+  it('備份還原回來的舊版沒有 customMetadata：時間讀內容裡的 saved_at，不是還原那一刻的上傳時間', async () => {
+    const { id } = await saveDoc({ html: '<p>第一版內容</p>' });
+    await put(id, { html: '<p>第二版內容</p>' });
+    const before = await versions(id);
+    // 模擬備份還原：同樣的內容重新 PUT，不帶 customMetadata
+    for (const k of ['original', 'previous'] as const) {
+      const body = await (await env.BUCKET.get(versionKey(id, k)))!.text();
+      await env.BUCKET.put(versionKey(id, k), body);
+      expect((await env.BUCKET.head(versionKey(id, k)))!.customMetadata?.saved_at).toBeUndefined();
+    }
+    expect(await versions(id)).toEqual(before);
   });
 });

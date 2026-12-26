@@ -12,7 +12,7 @@ import { api, saveDoc } from './helpers';
 
 const SRC = 'https://www.example.org/car-review/mercedes-benz/slk-2011-2016';
 const REL = '<p><a href="/users/hilton">a</a> <a href="rel/p?x=1&amp;y=2">b</a> <a href="#s2">c</a> <a href="https://x.com/y">d</a> '
-  + '<a href="mailto:a@b.c">e</a><img src="/img/abc.png"><img src="/p.png" srcset="/p1.png 1x, /p2.png 2x"></p>';
+  + '<a href="mailto:a@b.c">e</a><img src="/img/0123456789abcdef0123456789abcdef.png"><img src="/p.png" srcset="/p1.png 1x, /p2.png 2x"></p>';
 const r2 = async (id: string) => {
   const row = await env.DB.prepare('SELECT html_key FROM documents WHERE id = ?').bind(id).first<{ html_key: string }>();
   return (await env.BUCKET.get(row!.html_key))!.text();
@@ -27,7 +27,9 @@ describe('absolutizeLinks', () => {
     expect(r.html).toContain('href="#s2"');
     expect(r.html).toContain('href="https://x.com/y"');
     expect(r.html).toContain('href="mailto:a@b.c"');
-    expect(r.html).toContain('src="/img/abc.png"');
+    // 原站自己的 /img/ 路徑（檔名不是搬圖的 32 碼 hex）照樣補成原站網址
+    expect((await absolutizeLinks('<img src="/img/photo.jpg">', SRC)).html).toBe('<img src="https://www.example.org/img/photo.jpg">');
+    expect(r.html).toContain('src="/img/0123456789abcdef0123456789abcdef.png"');
     expect(r.html).toContain('src="https://www.example.org/p.png" srcset="https://www.example.org/p1.png 1x, https://www.example.org/p2.png 2x"');
   });
   it('原文網址不是 http(s)、或沒有相對網址：原字串不動', async () => {

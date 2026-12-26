@@ -15,7 +15,7 @@
 import { userFromTokenValue } from './auth';
 import { epubResponse } from './epub';
 import { readHtml, tagsFor, type DocRow } from './store';
-import { json, uid, withUser, type Env } from './util';
+import { json, safeDecode, uid, withUser, type Env } from './util';
 import { t } from './i18n';
 
 export const WALLABAG_PREFIX = '/api/wallabag';
@@ -43,7 +43,9 @@ export async function wallabagRoute(req: Request, env: Env, ctx: ExecutionContex
   if (!user) return json({ error: 'invalid_grant', error_description: t('token 不對或已撤銷') }, 401, { 'WWW-Authenticate': 'Bearer' });
   const e = withUser(env, user);
   if (entries) return listEntries(req, e);
-  return exportEpub(req, e, ctx, decodeURIComponent(epub![1]));
+  const id = safeDecode(epub![1]);
+  if (id == null) return notFound(); // % 編碼壞掉＝沒有這篇
+  return exportEpub(req, e, ctx, id);
 }
 
 function notFound(): Response {
@@ -129,6 +131,7 @@ function toEntry(r: DocRow, tags: { name: string }[], origin: string) {
 // GET entries.json?archive=0&page=&perPage=&tags=&starred=
 // 只回 Later（Inbox 當收件匣）。archive=1 / starred=1 回空（JReader 的 Kobo 同步沒有「已封存」與星號）。
 // 依 updated_at 新到舊——跟 JRead Later 清單同一個順序（舊文章剛移進 Later 也會排到最上面）。頁數超過回 404：外掛靠 404 判斷到底
+const TAGS_MAX = 20;
 async function listEntries(req: Request, env: Env): Promise<Response> {
   const u = new URL(req.url);
   const p = u.searchParams;
@@ -139,7 +142,8 @@ async function listEntries(req: Request, env: Env): Promise<Response> {
   const where = ["d.user_id = ?", "d.location = 'later'", 'd.deleted_at IS NULL', "d.status = 'ready'", 'd.html_key IS NOT NULL'];
   const args: unknown[] = [uid(env)];
   // tags：逗號分隔，每個都要有（Wallabag 的語意），不分大小寫
-  const tags = (p.get('tags') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  // 最多 TAGS_MAX 個：每個標籤一個綁定參數，D1 單一查詢上限 100 個
+  const tags = (p.get('tags') ?? '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, TAGS_MAX);
   for (const tag of tags) {
     where.push('EXISTS (SELECT 1 FROM document_tags t WHERE t.doc_id = d.id AND lower(t.name) = lower(?))');
     args.push(tag);

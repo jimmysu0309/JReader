@@ -9,6 +9,7 @@
 // - 寫入走 src/store.ts setDocumentSummary（不動 updated_at：補摘要不該讓文章跳到 Inbox 最上面，同筆記）
 // - 錯誤碼同 AI 搜尋：沒 key 409 NO_AI_KEY、相容設定不完整 400 AI_CONFIG、AI 供應商錯誤 502 AI_*；沒有內文 409 NO_TEXT
 
+import { NOTES_MAX } from './api';
 import { generateText, requestConfig } from './ai-search';
 import { htmlToText } from './html';
 import { readHtml, setDocumentSummary } from './store';
@@ -29,7 +30,8 @@ export async function summarizeDocument(req: Request, env: Env, id: string): Pro
   try { domain = row.url ? new URL(row.url).hostname : ''; } catch { domain = ''; }
   const r = await generateText(cfg, buildSummaryPrompt({ title: row.title, author: row.author, domain, text }));
   if ('error' in r) return json({ error: r.error, status: r.status ?? null, provider: cfg.provider, model: cfg.model }, 502);
-  const summary = trimSummaryEnd(r.text);
+  // 模型不照 prompt 回一大段時截到摘要上限（同 PATCH meta 的 summary）
+  const summary = trimSummaryEnd(r.text).slice(0, NOTES_MAX);
   if (!summary) return json({ error: 'AI_EMPTY', provider: cfg.provider, model: cfg.model }, 502);
   await setDocumentSummary(env, id, summary);
   return json({ id, summary, provider: cfg.provider, model: cfg.model });

@@ -83,6 +83,31 @@ describe('fetchArticleJob', () => {
     expect((await row(b))!.status).toBe('failed');
   });
 
+  it('編碼只寫在 <meta charset>、Workers 解不了的：failed，不存亂碼', async () => {
+    const id = await urlOnlyDoc('https://site.example/legacy');
+    const bytes = new TextEncoder().encode(PAGE.replace('<head>', '<head><meta charset="x-no-such-encoding">'));
+    mockFetch(new Response(bytes, { headers: { 'Content-Type': 'text/html' } }));
+    await fetchArticleJob(env, id, false);
+    const d = await row(id);
+    expect(d).toMatchObject({ status: 'failed', html_key: null });
+  });
+
+  it('存好內容之後的步驟失敗：還是 processing，重試會整個重做', async () => {
+    const id = await urlOnlyDoc('https://site.example/half');
+    mockFetch(new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+    const broken = { ...env, DB: new Proxy(env.DB, { get(t, k) {
+      if (k !== 'prepare') return Reflect.get(t, k);
+      return (sql: string) => { if (/word_count = \?, cjk_chars/.test(sql)) throw new Error('D1 暫時錯誤'); return t.prepare(sql); };
+    } }) };
+    await expect(fetchArticleJob(broken, id, false)).rejects.toThrow('D1 暫時錯誤');
+    expect((await row(id))!.status).toBe('processing');
+    mockFetch(new Response(PAGE, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+    await fetchArticleJob(env, id, false);
+    const d = await row(id);
+    expect(d!.status).toBe('ready');
+    expect(d!.cjk_chars).toBeGreaterThan(100);
+  });
+
   it('文件已經是 ready（例如 JRead 之後送了 HTML）：不動', async () => {
     const id = await urlOnlyDoc('https://site.example/raced');
     await env.DB.prepare("UPDATE documents SET status = 'ready' WHERE id = ?").bind(id).run();

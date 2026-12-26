@@ -20,14 +20,16 @@
 // 還會產生衝突副本。想要異地備份就把 ~/JReader-backups 整個複製到外接硬碟或雲端硬碟。
 //
 // 結構：
-//   blobs/<R2 key>          文章 HTML，所有備份共用（同一個 key 只存最新版；第二次備份只下載 etag 變了的）
+//   blobs/<R2 key>          R2 的全部檔案（文章 HTML、圖片、上傳的原檔、編輯留的舊版），所有備份共用
+//                           （同一個 key 只存最新版；第二次備份只下載 etag 變了的）
 //   blobs/.index.json       每個 key 的 etag、大小、Content-Type
+//   versions/<備份名稱>/     那次備份覆蓋掉的舊檔＋.index.json（原本的 etag）；restore 依 manifest 的 etag 挑版本
 //   snapshots/<時間>/        每次備份一份：tables/*.jsonl（資料表）、manifest.json（最後才寫，沒有它＝沒備份完）；
 //                           30 天前的每週只留一份（prune，備份成功後自動清）
 //
 // 這條驗 X、不驗 Y：備份完比對伺服器 status 的筆數與實際寫下的筆數；還原完比對目標 status 與 manifest。
-// 不驗內容逐欄相同（端點層 tests/backup.test.ts 驗往返）。共用 blobs 表示舊備份還原時拿到的是「最新的」
-// 文章 HTML——只有同一篇被重新抓取 / 換內容才會不同，restore 會列出這種篇數
+// 不驗內容逐欄相同（端點層 tests/backup.test.ts 驗往返）。versions/ 上線（2026-12-06）之前就被覆蓋掉的檔案版本救不回，
+// 還原那麼舊的快照時拿到的是之後的內容，restore 會列出這種篇數
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, createWriteStream, renameSync, rmSync, statSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -66,6 +68,16 @@ const MIRROR_CONCURRENCY = 16;
 class Fatal extends Error {}
 function die(msg) { throw new Fatal(msg); }
 
+// 索引檔先寫暫存檔再改名：直接覆寫時寫到一半被中止（kill、斷電）會留下半個 JSON，之後每次備份都讀不了
+function writeJson(file, obj) {
+  writeFileSync(file + '.tmp', JSON.stringify(obj));
+  renameSync(file + '.tmp', file);
+}
+function loadJson(file, fallback) {
+  if (!existsSync(file)) return fallback;
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch (e) { return die(`索引檔讀不了（${file}）：${e.message}。這個檔壞了，請先移走它再重跑`); }
+}
+
 // 備份紀錄（伺服器 /api/v1/backup/runs，管理頁「備份」頁看得到）：開始、每 500 個檔、結束各回報一次。
 // 回報失敗（舊版伺服器沒有這支端點、暫時連不上）不影響備份本身，所以不走會 die 的 client
 function runReporter(base, token) {
@@ -92,13 +104,16 @@ function client(base, token) {
   if (!base) die('缺 JReader 網址（JREADER_URL 或 --to）');
   if (!token) die('缺 token（JREADER_TOKEN / JREADER_RESTORE_TOKEN）');
   const root = base.replace(/\/+$/, '');
-  async function req(p, init = {}, tries = 4) {
+  // read：把回應讀成要的形狀（json / 位元組）。放在重試裡面——讀 body 途中斷線（例如備份途中伺服器重新部署）
+  // 跟連不上一樣要重試。missingOk：404 回 null 不算錯（檔案在列清單之後被刪掉）
+  async function req(p, init = {}, { tries = 4, read = (res) => res, missingOk = false } = {}) {
     for (let i = 1; ; i++) {
       try {
         const res = await fetch(root + p, { ...init, headers: { Authorization: `Token ${token}`, ...(init.headers || {}) } });
         if (res.status >= 500 && i < tries) throw new Error(`HTTP ${res.status}`);
+        if (res.status === 404 && missingOk) { await res.body?.cancel().catch(() => {}); return null; }
         if (!res.ok) die(`${init.method || 'GET'} ${p} 失敗：HTTP ${res.status} ${await res.text()}`);
-        return res;
+        return await read(res);
       } catch (e) {
         if (e instanceof Fatal) throw e; // 4xx 這類不重試的錯誤
         if (i >= tries) die(`${init.method || 'GET'} ${p} 失敗：${e.message}`);
@@ -108,7 +123,9 @@ function client(base, token) {
   }
   return {
     base: root,
-    json: async (p, init) => (await req(p, init)).json(),
+    json: (p, init) => req(p, init, { read: (res) => res.json() }),
+    // 下載一個檔；伺服器上已經沒有回 null
+    bytes: (p) => req(p, {}, { read: async (res) => Buffer.from(await res.arrayBuffer()), missingOk: true }),
     raw: req,
   };
 }
@@ -133,7 +150,7 @@ async function mirror(onBeat = async () => {}) {
     }
     try {
       mkdirSync(MIRROR, { recursive: true });
-      const idx = existsSync(MIRROR_INDEX) ? JSON.parse(readFileSync(MIRROR_INDEX, 'utf8')) : {};
+      const idx = loadJson(MIRROR_INDEX, {});
       const skip = (n) => n === '.DS_Store' || n === 'logs' || n === '.mirror-index.json' || n === '.mirror-pending' || n.endsWith('.part');
       // 走一遍本機的備份資料夾；每個資料夾只跟 NAS 要一次清單
       const todo = [];
@@ -166,10 +183,10 @@ async function mirror(onBeat = async () => {}) {
           copied++;
         }
         idx[f.r] = f.sig;
-        if (++n % 1000 === 0) writeFileSync(MIRROR_INDEX, JSON.stringify(idx));
+        if (++n % 1000 === 0) writeJson(MIRROR_INDEX, idx);
         if (Date.now() - beat > 10_000) { beat = Date.now(); await onBeat({ done: n, total: todo.length, item: f.r }); }
       });
-      writeFileSync(MIRROR_INDEX, JSON.stringify(idx));
+      writeJson(MIRROR_INDEX, idx);
       return timedOut ? { status: 'failed', reason: `timeout（${n}/${todo.length}，下次接著做）` } : { status: 'ok' };
     } catch (e) {
       return { status: 'failed', reason: e.message };
@@ -216,9 +233,9 @@ function pruneMirror() {
   if (vol && (!existsSync(vol) || statSync(vol).dev === statSync('/').dev)) return [];
   const names = prune(MIRROR);
   if (names.length && existsSync(MIRROR_INDEX)) {
-    const idx = JSON.parse(readFileSync(MIRROR_INDEX, 'utf8'));
+    const idx = loadJson(MIRROR_INDEX, {});
     for (const k of Object.keys(idx)) if (names.some((n) => k.startsWith(`snapshots/${n}/`) || k.startsWith(`snapshots\\${n}\\`))) delete idx[k];
-    writeFileSync(MIRROR_INDEX, JSON.stringify(idx));
+    writeJson(MIRROR_INDEX, idx);
   }
   return names;
 }
@@ -237,7 +254,7 @@ function loadVersions() {
   for (const n of readdirSync(VERSIONS).sort()) {
     const idx = path.join(VERSIONS, n, '.index.json');
     if (!existsSync(idx)) continue;
-    for (const [key, v] of Object.entries(JSON.parse(readFileSync(idx, 'utf8')))) {
+    for (const [key, v] of Object.entries(loadJson(idx, {}))) {
       map.set(key, [...(map.get(key) ?? []), { etag: v.etag, file: blobPath(key, path.join(VERSIONS, n)) }]);
     }
   }
@@ -319,20 +336,23 @@ async function backupInto(api, status, name, snap, run, onProgress) {
     if (blobs.length % 5000 === 0) await run.update({ phase: 'blobs', last_item: `list ${blobs.length}` });
   } while (cursor);
   mkdirSync(BLOBS, { recursive: true });
-  const index = existsSync(INDEX) ? JSON.parse(readFileSync(INDEX, 'utf8')) : {};
+  const index = loadJson(INDEX, {});
   const todo = blobs.filter((b) => !index[b.key] || index[b.key].etag !== b.etag || !existsSync(blobPath(b.key)));
-  console.log(`  文章 HTML：${blobs.length} 個，要下載 ${todo.length} 個（其餘沒變）`);
+  console.log(`  檔案（文章 HTML、圖片等）：${blobs.length} 個，要下載 ${todo.length} 個（其餘沒變）`);
   let done = 0;
   let bytes = 0;
   // 這次覆蓋掉的舊版：key → 原本的 { etag, size, contentType }
   const kept = {};
   let keptBytes = 0;
   const keptDir = path.join(VERSIONS, name);
-  const saveKept = () => { if (Object.keys(kept).length) writeFileSync(path.join(keptDir, '.index.json'), JSON.stringify(kept)); };
+  const saveKept = () => { if (Object.keys(kept).length) writeJson(path.join(keptDir, '.index.json'), kept); };
+  // 列清單之後、下載之前在伺服器上被刪掉的檔（永久刪除、清垃圾桶）：略過，不算失敗，也不寫進這次的 manifest
+  const gone = new Set();
   await run.update({ phase: 'blobs', progress: { done: 0, total: todo.length } });
-  await pool(todo, CONCURRENCY, async (b) => {
-    const res = await api.raw(`/api/v1/backup/blob?key=${encodeURIComponent(b.key)}`);
-    const buf = Buffer.from(await res.arrayBuffer());
+  try {
+   await pool(todo, CONCURRENCY, async (b) => {
+    const buf = await api.bytes(`/api/v1/backup/blob?key=${encodeURIComponent(b.key)}`);
+    if (!buf) { gone.add(b.key); return; }
     const p = blobPath(b.key);
     mkdirSync(path.dirname(p), { recursive: true });
     writeFileSync(p + '.part', buf);
@@ -343,20 +363,31 @@ async function backupInto(api, status, name, snap, run, onProgress) {
       renameSync(p, old);
       kept[b.key] = index[b.key];
       keptBytes += index[b.key].size ?? 0;
+      // 舊檔一搬走就把「它原本的 etag」寫下來，換上新檔後索引也立刻落地（有變的檔不多，不會寫太多次）。只在每 500 個檔
+      // 才寫的話，中間被中止會留下「磁碟上是新內容、索引還記舊 etag」：下次備份會把新內容當舊版搬進 versions/、
+      // 標成舊的 etag，之後還原舊快照就會無聲無息拿到新內容
+      saveKept();
+      renameSync(p + '.part', p);
+      index[b.key] = { etag: b.etag, size: b.size, contentType: b.contentType };
+      writeJson(INDEX, index);
+    } else {
+      renameSync(p + '.part', p);
+      index[b.key] = { etag: b.etag, size: b.size, contentType: b.contentType };
     }
-    renameSync(p + '.part', p);
-    index[b.key] = { etag: b.etag, size: b.size, contentType: b.contentType };
     bytes += buf.length;
     onProgress(++done, bytes);
     if (done % 500 === 0) {
-      saveKept();
-      writeFileSync(INDEX, JSON.stringify(index));
+      writeJson(INDEX, index);
       console.log(`    ${done}/${todo.length}`);
       await run.update({ phase: 'blobs', files: done, bytes, last_item: b.key, progress: { done, total: todo.length } });
     }
-  });
-  saveKept();
-  writeFileSync(INDEX, JSON.stringify(index));
+   });
+  } finally {
+    // 中途失敗也把已經下載好的記下來（下次不必重抓，也不會把它們當成有變動）
+    saveKept();
+    writeJson(INDEX, index);
+  }
+  if (gone.size) console.log(`  ${gone.size} 個檔在備份途中已從伺服器刪除，略過`);
   const nKept = Object.keys(kept).length;
   // 全部舊版的總量（備份頁顯示，變大了再決定要不要清）
   let versionsFiles = 0;
@@ -365,7 +396,7 @@ async function backupInto(api, status, name, snap, run, onProgress) {
     for (const n of readdirSync(VERSIONS)) {
       const idx = path.join(VERSIONS, n, '.index.json');
       if (!existsSync(idx)) continue;
-      for (const v of Object.values(JSON.parse(readFileSync(idx, 'utf8')))) { versionsFiles++; versionsBytes += v.size ?? 0; }
+      for (const v of Object.values(loadJson(idx, {}))) { versionsFiles++; versionsBytes += v.size ?? 0; }
     }
   }
   if (nKept) console.log(`  ${nKept} 個檔案內容有變，舊版留在 ${keptDir}（${(keptBytes / 1024 / 1024).toFixed(1)}M）`);
@@ -373,7 +404,7 @@ async function backupInto(api, status, name, snap, run, onProgress) {
   const mismatch = TABLES.filter((t) => t in status.tables && written[t] < status.tables[t]);
   const manifest = {
     createdAt: new Date().toISOString(), source: api.base, tables: written, serverTables: status.tables,
-    blobs: blobs.map((b) => ({ key: b.key, etag: b.etag, size: b.size, contentType: b.contentType })),
+    blobs: blobs.filter((b) => !gone.has(b.key)).map((b) => ({ key: b.key, etag: b.etag, size: b.size, contentType: b.contentType })),
   };
   writeFileSync(path.join(snap, 'manifest.json'), JSON.stringify(manifest, null, 1));
   // 先清本機的舊快照再同步（清掉的就不必傳過去）；第二份同步成功後照同一條規則清它自己的
@@ -435,7 +466,7 @@ async function restore(name, to, resume = false) {
     console.log(`  ${t}：${rows.length} 筆`);
   }
 
-  const index = existsSync(INDEX) ? JSON.parse(readFileSync(INDEX, 'utf8')) : {};
+  const index = loadJson(INDEX, {});
   // 每個檔用這次備份當時的版本（最新版對不上就找 versions/ 的舊版）
   const versions = loadVersions();
   const files = new Map(manifest.blobs.map((b) => [b.key, fileFor(b, index, versions)]));

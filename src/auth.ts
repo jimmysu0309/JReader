@@ -64,10 +64,6 @@ export async function userFromTokenValue(token: string, env: Env): Promise<User 
   return { id: row.id, name: row.name, email: row.email, role: row.role };
 }
 
-export async function checkToken(req: Request, env: Env): Promise<boolean> {
-  return !!(await userFromToken(req, env));
-}
-
 function readCookie(req: Request, name: string): string | null {
   const c = req.headers.get('Cookie');
   if (!c) return null;

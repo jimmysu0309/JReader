@@ -15,6 +15,7 @@ import type { Env, Job } from './util';
 import { OWNER_ID } from './auth';
 
 const API = 'https://api.raindrop.io/rest/v1';
+const TIMEOUT_MS = 15_000; // 逾時當網路錯誤，交給 Queue 重試
 type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
 
 export class RaindropRetry extends Error {}
@@ -53,9 +54,9 @@ export async function raindropSync(env: Env, id: string, deps: { fetchImpl?: Fet
   let res: Response;
   try {
     res = update
-      ? await f(`${API}/raindrop/${doc.raindrop_id}`, { method: 'PUT', headers, body: JSON.stringify({ tags }) })
+      ? await f(`${API}/raindrop/${doc.raindrop_id}`, { method: 'PUT', headers, body: JSON.stringify({ tags }), signal: AbortSignal.timeout(TIMEOUT_MS) })
       // pleaseParse：讓 Raindrop 自己補標題、封面（伺服器還在抓網頁時標題可能是空的）
-      : await f(`${API}/raindrop`, { method: 'POST', headers, body: JSON.stringify({ link: doc.url, title: doc.title || undefined, tags, pleaseParse: {} }) });
+      : await f(`${API}/raindrop`, { method: 'POST', headers, body: JSON.stringify({ link: doc.url, title: doc.title || undefined, tags, pleaseParse: {} }), signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (e) {
     throw new RaindropRetry(`network: ${String((e as Error)?.message ?? e)}`);
   }

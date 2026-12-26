@@ -26,6 +26,7 @@ async function call(p, method = 'GET') {
 const mb = (n) => `${(n / 1024 / 1024).toFixed(0)}M`;
 const line = (s) => `搬好 ${s.ready} 張（${mb(s.bytes)}）、失敗 ${s.failed} 張（其中 ${s.given_up} 張已試滿 3 次不再試）`;
 
+if (process.argv[2] !== undefined && process.argv[2] !== 'status') { console.error(`不認得的子指令「${process.argv[2]}」。用法：mirror-images.mjs [status]`); process.exit(2); }
 if (process.argv[2] === 'status') {
   console.log(line(await call('/api/v1/images/status')));
   process.exit(0);

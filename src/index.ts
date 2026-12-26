@@ -30,7 +30,7 @@ import { authenticate } from './auth';
 import { adminRoute } from './admin';
 import { apiListRuns, apiStartRun, apiUpdateRun } from './backup-log';
 import { coreStaticPage, loginRequired, pageFor, renderPage } from './web';
-import { CORS_HEADERS, json, noContent, withUser, type Env, type Job } from './util';
+import { CORS_HEADERS, json, noContent, safeDecode, withUser, type Env, type Job } from './util';
 import { langFromAcceptLanguage, t, withLang } from './i18n';
 
 type Handler = (req: Request, env: Env, ...params: string[]) => Promise<Response>;
@@ -202,7 +202,10 @@ async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Re
     const blocked = cookieGuard(req, path);
     if (blocked) return blocked;
     if (ADMIN_ONLY.test(path) && user.role !== 'admin') return json({ error: 'FORBIDDEN', detail: t('只有管理員能用') }, 403);
-    return handler(req, withUser(env, user), ...m.slice(1).map(decodeURIComponent));
+    // 路徑參數的 % 編碼壞掉（decodeURIComponent 丟 URIError）＝沒有這個東西，不是伺服器錯誤
+    const params = m.slice(1).map(safeDecode);
+    if (params.includes(null)) return json({ detail: 'Not found.' }, 404);
+    return handler(req, withUser(env, user), ...(params as string[]));
   }
   return json({ detail: pathMatched ? 'Method not allowed.' : 'Not found.' }, pathMatched ? 405 : 404);
 }

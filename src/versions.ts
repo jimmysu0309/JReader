@@ -55,8 +55,20 @@ export async function keepBeforeEdit(env: Env, id: string): Promise<void> {
 // 這篇最近一次修改 / 復原的時刻（＝上一版的存檔時間：每次修改、復原之前都會存一份）；沒改過回 null。
 // PUT …/content 的版本前提用它（api.ts updateContent）
 export async function lastEditAt(env: Env, id: string): Promise<string | null> {
-  const h = await env.BUCKET.head(versionKey(id, 'previous'));
-  return h ? (h.customMetadata?.saved_at ?? h.uploaded.toISOString()) : null;
+  return savedAt(env, versionKey(id, 'previous'));
+}
+
+// 一份舊版的存檔時間。備份還原回來的檔沒有 customMetadata：讀檔案內容裡的 saved_at。不能退回 R2 的上傳時間——
+// 那是還原那一刻，用戶端手上的版本前提（還原前的 saved_at）會永遠對不上，之後每次修改都被當成衝突
+async function savedAt(env: Env, key: string): Promise<string | null> {
+  const h = await env.BUCKET.head(key);
+  if (!h) return null;
+  if (h.customMetadata?.saved_at) return h.customMetadata.saved_at;
+  try {
+    const at = ((await (await env.BUCKET.get(key))?.json()) as Partial<Snapshot> | undefined)?.saved_at;
+    if (typeof at === 'string' && at) return at;
+  } catch { /* 內容壞了：用上傳時間 */ }
+  return h.uploaded.toISOString();
 }
 
 export async function deleteVersions(env: Env, id: string): Promise<void> {
@@ -72,9 +84,8 @@ export async function listVersions(_req: Request, env: Env, id: string): Promise
   if (!(await ownDoc(env, id))) return json({ error: 'NOT_FOUND' }, 404);
   const out: Record<string, { saved_at: string } | null> = {};
   for (const k of VERSION_KINDS) {
-    const h = await env.BUCKET.head(versionKey(id, k));
-    // 備份還原回來的檔沒有 customMetadata：退回 R2 上傳時間
-    out[k] = h ? { saved_at: h.customMetadata?.saved_at ?? h.uploaded.toISOString() } : null;
+    const at = await savedAt(env, versionKey(id, k));
+    out[k] = at ? { saved_at: at } : null;
   }
   return json(out);
 }

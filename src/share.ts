@@ -72,6 +72,8 @@ export async function ownerLinkToken(env: Env, userId: string, now = Date.now())
 }
 // 回記號裡的 uid；過期、壞掉、簽章不對回 null。uid 本身不含「.」（ulid / owner）
 export async function verifyOwnerLink(env: Env, tok: string | null, now = Date.now()): Promise<string | null> {
+  // 沒設 API_TOKEN_HASH（只用 api_tokens 表的部署）時簽章金鑰是公開的固定字串，任何人都算得出來：一律不認
+  if (!env.API_TOKEN_HASH) return null;
   const m = /^([^.]+)\.(\d+)\.([\w-]+)$/.exec(tok ?? '');
   if (!m || Number(m[2]) < now) return null;
   return sameStr(m[3], await ownerSign(env, `link|${m[1]}|${m[2]}`)) ? m[1] : null;
@@ -80,6 +82,7 @@ export async function ownerCookieValue(env: Env, userId: string): Promise<string
   return `${userId}.${await ownerSign(env, `cookie|${userId}`)}`;
 }
 export async function ownerFromCookie(env: Env, req: Request): Promise<string | null> {
+  if (!env.API_TOKEN_HASH) return null; // 同 verifyOwnerLink
   const raw = (req.headers.get('Cookie') ?? '').split(/;\s*/).find((c) => c.startsWith(`${OWNER_COOKIE}=`));
   const m = /^([^.]+)\.([\w-]+)$/.exec(raw ? raw.slice(OWNER_COOKIE.length + 1) : '');
   if (!m) return null;
@@ -137,10 +140,11 @@ export async function unshareDocument(_req: Request, env: Env, id: string): Prom
 // 從垃圾桶還原不會恢復分享（要再分享會是新網址）。分享統計保留（同停止分享）。
 // 永久刪除不用呼叫：purgeDocument 整列刪掉，標籤與統計一起刪。呼叫端已確認 ids 都是自己的
 export async function stopSharingTrashed(env: Env, ids: string[]): Promise<void> {
-  for (const id of ids) {
-    const r = await env.DB.prepare('UPDATE documents SET share_slug = NULL, share_created_at = NULL WHERE id = ? AND share_slug IS NOT NULL').bind(id).run();
-    if (r.meta.changes) await setShareTag(env, id, false);
-  }
+  if (!ids.length) return;
+  // 一句查出其中有在分享的（多選 500 篇丟垃圾桶時逐篇各打一次 D1 太慢），只對那幾篇拿標籤
+  const { results } = await env.DB.prepare(`UPDATE documents SET share_slug = NULL, share_created_at = NULL
+    WHERE id IN (SELECT value FROM json_each(?)) AND share_slug IS NOT NULL RETURNING id`).bind(JSON.stringify(ids)).all<{ id: string }>();
+  for (const r of results) await setShareTag(env, r.id, false);
 }
 
 // ---- 分享頁統計（share_views）----

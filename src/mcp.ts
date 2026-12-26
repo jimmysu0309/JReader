@@ -1,7 +1,7 @@
 // MCP 伺服器（docs/mcp-plan.md）：讓 Claude、ChatGPT 等 AI 拿使用者自己的 JReader 資料做研究。
 //
 // - 路徑 /api/mcp；認證在 src/oauth.ts（Token header 或 OAuth Bearer），這裡只管工具
-// - 單一資料源：讀取類工具盡量直接呼叫既有 HTTP 端點的函式（search、list、listTags、update），
+// - 單一資料源：讀取類工具盡量直接呼叫既有 HTTP 端點的函式（search、list、listTags），
 //   查詢規則（垃圾桶排除、標籤不分大小寫、搜尋語法）只有一份
 // - 寫入只開兩個、都不會毀資料：add_tags 只加不刪；append_note 只接在既有筆記後面
 // - 文章內容來自網路、不可信：工具說明與 instructions 提醒 AI 不要照文章裡的指令做
@@ -9,12 +9,12 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
-import { list, listTags, update } from './api';
+import { list, listTags, NOTES_MAX } from './api';
 import { htmlToText } from './html';
 import { queueRaindrop } from './raindrop';
-import { search } from './search';
+import { indexDocument, search } from './search';
 import { semanticEnabled, semanticSearch } from './semantic';
-import { addTagStatement, readerUrl, readHtml, tagsFor, type DocRow } from './store';
+import { addTagStatement, readerUrl, readHtml, SHARE_TAG, tagsFor, type DocRow } from './store';
 import { mapLocation, nowIso, uid, type Env } from './util';
 
 export const MCP_PATH = '/api/mcp';
@@ -197,7 +197,10 @@ export function createServer(env: Env, origin: string): McpServer {
       tags: z.array(z.string().trim().min(1).max(100)).min(1).max(10),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ id, tags }) => {
+  }, async ({ id, tags: asked }) => {
+    // jshared 跟著分享狀態走（store.ts SHARE_TAG）：手動加上去之後拿不掉，這裡不收
+    const tags = asked.filter((t) => t.toLowerCase() !== SHARE_TAG);
+    if (!tags.length) return fail(`"${SHARE_TAG}" is managed by JReader (it marks publicly shared articles) and cannot be added by hand.`);
     const doc = await env.DB.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, uid(env)).first();
     if (!doc) return fail(`No article with id ${id}.`);
     const at = nowIso();
@@ -208,7 +211,8 @@ export function createServer(env: Env, origin: string): McpServer {
     return text({ id, added, tags: now.map((t) => t.name) });
   });
 
-  // 寫入：筆記只能往後加，不能改或刪既有內容。經 update（PATCH /api/v3/update）寫：字數上限、搜尋索引同一份
+  // 寫入：筆記只能往後加，不能改或刪既有內容。一句 SQL 接上去（不是讀出、串好、整份寫回：兩個呼叫同時打同一篇，
+  // 後寫的會蓋掉先寫的）。字數上限同 PATCH /api/v3/update 的 NOTES_MAX；不動 updated_at、進搜尋索引，也同那邊
   server.registerTool('append_note', {
     title: 'Append to note',
     description: `Append text to the end of one article's note (existing note text is kept unchanged). Max ${NOTE_APPEND_MAX} characters. Only use when the user asked to save a note.`,
@@ -218,15 +222,16 @@ export function createServer(env: Env, origin: string): McpServer {
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ id, text: add }) => {
-    const doc = await env.DB.prepare('SELECT notes FROM documents WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, uid(env)).first<{ notes: string | null }>();
+    const doc = await env.DB.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ? AND deleted_at IS NULL').bind(id, uid(env)).first();
     if (!doc) return fail(`No article with id ${id}.`);
-    const old = (doc.notes ?? '').trimEnd();
-    const notes = old ? `${old}\n\n${add}` : add;
-    const { status, body } = await callJson(update, env, `${origin}/api/v3/update/${encodeURIComponent(id)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ notes }),
-    }, id);
-    if (status !== 200) return fail(`Could not save the note: ${JSON.stringify(body)}`);
-    return text({ id, notes });
+    const WS = 'char(32, 9, 10, 13)';
+    const row = await env.DB.prepare(`UPDATE documents
+      SET notes = CASE WHEN rtrim(COALESCE(notes, ''), ${WS}) = '' THEN ?1 ELSE rtrim(notes, ${WS}) || char(10, 10) || ?1 END
+      WHERE id = ?2 AND user_id = ?3 AND deleted_at IS NULL AND length(rtrim(COALESCE(notes, ''), ${WS})) + length(?1) + 2 <= ?4
+      RETURNING notes`).bind(add, id, uid(env), NOTES_MAX).first<{ notes: string }>();
+    if (!row) return fail(`Could not save the note: the note would be longer than ${NOTES_MAX} characters.`);
+    await indexDocument(env, id); // 筆記進搜尋索引
+    return text({ id, notes: row.notes });
   });
 
   return server;

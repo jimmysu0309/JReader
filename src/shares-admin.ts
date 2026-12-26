@@ -13,7 +13,7 @@
 // 抓預覽卡的機器人另計。主人自己的瀏覽：從 dashboard / JRead「打開」過的瀏覽器有 jr_owner cookie、不記（share.ts）
 
 import { ownerShareUrl, shareBase, SHARE_TAG, unshareDocument } from './share';
-import { isSameOriginForm, json, uid, type Env } from './util';
+import { isSameOriginForm, json, safeDecode, uid, type Env } from './util';
 import type { User } from './auth';
 import { htmlLang, isEn, MONTHS_EN, t } from './i18n';
 import { ICON_LINK } from './web';
@@ -154,7 +154,9 @@ export const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replac
 export const fmtNum = (n: number) => n.toLocaleString('en-US');
 export function fmtDate(iso: string | null): string {
   if (!iso) return '—';
-  return new Date(Date.parse(iso) + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return '—'; // 不是日期的字串：toISOString 會丟 RangeError、整頁 500
+  return new Date(ms + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
 }
 function countryName(code: string | null): string {
   if (!code) return t('未知');
@@ -297,7 +299,7 @@ function hostOf(u: string): string {
 
 export async function shareDetailPage(req: Request, env: Env, id: string, user: User): Promise<Response> {
   const s = await shareStats(env, id, new URL(req.url).origin);
-  if (!s) return adminPage(t('找不到 · JReader'), `<a class="back" href="/shares">${t('← 分享的文章')}</a><p class="empty">${t('找不到這篇文章')}</p>`, user);
+  if (!s) return adminPage(t('找不到 · JReader'), `<a class="back" href="/shares">${t('← 分享的文章')}</a><p class="empty">${t('找不到這篇文章')}</p>`, user, 404);
   const tot = s.totals;
   const by = parseResolution(new URL(req.url).searchParams.get('by'));
   const res = RESOLUTIONS.find((r) => r.key === by)!;
@@ -331,18 +333,23 @@ export async function stopShareForm(req: Request, env: Env, id: string): Promise
 // /shares 底下的路由（index.ts 已檢查登入）
 export async function sharesRoute(req: Request, env: Env, path: string, user: User): Promise<Response | null> {
   if (path === '/shares' && req.method === 'GET') return sharesListPage(req, env, user);
+  // 路徑裡的文章 id；% 編碼壞掉＝沒有這篇
+  const idOf = (mm: RegExpExecArray | null): string | null => (mm ? safeDecode(mm[1]) : null);
   let m = /^\/shares\/([^/]+)$/.exec(path);
-  if (m && req.method === 'GET') return shareDetailPage(req, env, decodeURIComponent(m[1]), user);
+  if (m && idOf(m) == null) return null;
+  if (m && req.method === 'GET') return shareDetailPage(req, env, idOf(m)!, user);
   // 主人打開：帶短效記號轉到分享頁（分享頁在那個瀏覽器存 cookie，之後自己的瀏覽不記統計）
   m = /^\/shares\/([^/]+)\/open$/.exec(path);
+  if (m && idOf(m) == null) return null;
   if (m && req.method === 'GET') {
     const row = await env.DB.prepare('SELECT share_slug FROM documents WHERE id = ? AND user_id = ? AND deleted_at IS NULL')
-      .bind(decodeURIComponent(m[1]), uid(env)).first<{ share_slug: string | null }>();
+      .bind(idOf(m)!, uid(env)).first<{ share_slug: string | null }>();
     if (!row?.share_slug) return null;
     return Response.redirect(await ownerShareUrl(env, new URL(req.url).origin, row.share_slug, uid(env)), 302);
   }
   m = /^\/shares\/([^/]+)\/stop$/.exec(path);
-  if (m && req.method === 'GET') return stopConfirmPage(req, env, decodeURIComponent(m[1]), user);
-  if (m && req.method === 'POST') return stopShareForm(req, env, decodeURIComponent(m[1]));
+  if (m && idOf(m) == null) return null;
+  if (m && req.method === 'GET') return stopConfirmPage(req, env, idOf(m)!, user);
+  if (m && req.method === 'POST') return stopShareForm(req, env, idOf(m)!);
   return null;
 }

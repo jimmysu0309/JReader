@@ -32,7 +32,7 @@ Content-Type: application/json
 | `author` | string | | |
 | `site_name` | string | | 沒帶就用網域 |
 | `published_date` | string | | ISO 8601 |
-| `image_url` | string | | 封面圖。沒帶而 `html` 裡有圖：伺服器用內文第一張夠格的圖補（規則見 `src/html.ts` 的 `leadImage`） |
+| `image_url` | string | | 封面圖。沒帶而 `html` 裡有圖：伺服器用內文第一張夠格的圖補（規則見 `src/html.ts` 的 `leadImageUrl`） |
 | `summary` | string | | JRead 的 Gemini 摘要 |
 | `language` | string | | 例如 `zh-TW` |
 | `is_translated` | boolean | | 譯文頁（Shinkansen 翻譯過的頁面） |

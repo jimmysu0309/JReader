@@ -146,8 +146,9 @@ export async function search(req: Request, env: Env): Promise<Response> {
   const tagOnly = q === '' && tag !== '';
   const fts = tagOnly ? null : toFtsQuery(q);
   if (!tagOnly && !fts) return json({ error: 'INVALID_QUERY' }, 400);
-  const limit = Math.min(50, Math.max(1, Number(u.searchParams.get('limit')) || 20));
-  const offset = Math.max(0, Number(u.searchParams.get('offset')) || 0);
+  // 取整：小數直接綁進 LIMIT / OFFSET，SQLite 會回 datatype mismatch
+  const limit = Math.min(50, Math.max(1, Math.floor(Number(u.searchParams.get('limit')) || 20)));
+  const offset = Math.max(0, Math.floor(Number(u.searchParams.get('offset')) || 0));
   const locParam = u.searchParams.get('location');
   const loc = locParam ? mapLocation(locParam) : null;
   if (locParam && !loc) return json({ count: 0, results: [] });
@@ -166,7 +167,8 @@ export async function search(req: Request, env: Env): Promise<Response> {
     ]);
     const tags = await tagsFor(env, rows.map((r) => r.id));
     const sb = shareBase(env, u.origin);
-    const results = rows.map((r) => ({ ...toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, undefined, sb, defaultThumbUrl(env, u.origin)), snippet: null, snippet_source: null }));
+    const thumb = defaultThumbUrl(env, u.origin);
+    const results = rows.map((r) => ({ ...toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, undefined, sb, thumb), snippet: null, snippet_source: null }));
     return json({ count: countRow?.n ?? results.length, results, terms: [] });
   }
   // 只搜自己帳號的（多帳號：索引是全部帳號共用一份，靠 join documents 篩）
@@ -192,6 +194,8 @@ export async function search(req: Request, env: Env): Promise<Response> {
     ).bind(...rows.map((r) => r.id)).all<{ doc_id: string; text: string }>();
     for (const h of hls) hlByDoc.set(h.doc_id, [...(hlByDoc.get(h.doc_id) ?? []), h.text]);
   }
+  const sb = shareBase(env, u.origin);
+  const thumb = defaultThumbUrl(env, u.origin);
   const results = await Promise.all(rows.map(async (r) => {
     let snippet: string | null = null;
     let source: 'highlight' | 'body' | null = null;
@@ -203,7 +207,7 @@ export async function search(req: Request, env: Env): Promise<Response> {
       snippet = snippetOf(htmlToText(await readHtml(env, r)), q);
       if (snippet) source = 'body';
     }
-    return { ...toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, undefined, shareBase(env, u.origin), defaultThumbUrl(env, u.origin)), snippet, snippet_source: source };
+    return { ...toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, undefined, sb, thumb), snippet, snippet_source: source };
   }));
   return json({ count: countRow?.n ?? results.length, results, terms: highlightTermsOf(q) });
 }

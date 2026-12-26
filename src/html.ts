@@ -6,6 +6,9 @@ const DROP_TAGS = [
   'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
   'link', 'meta', 'base', 'template', 'noscript', 'form', 'input', 'button',
   'select', 'textarea',
+  // svg / math：SMIL 的 <animate attributeName="href" values="javascript:…"> 不在下面的網址屬性檢查範圍；JRead 讀取端
+  // 本來就整棵拿掉（SANITIZE_EXCISE_TAGS），這裡先拿掉不影響顯示
+  'svg', 'math',
 ];
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'background', 'cite', 'data']);
 
@@ -84,8 +87,11 @@ function looseWithMap(s: string): { flat: string; map: number[] } {
   let i = 0;
   for (const ch of s) {
     if (LOOSE_CHAR.test(ch)) {
-      flat += ch.toLowerCase();
-      map.push(i);
+      // flat 的每個 UTF-16 單位都要對到一個原文位置：BMP 以外的字（𠮷、擴充區漢字）佔兩個單位、少數字轉小寫會變長
+      //（İ → i̇），只 push 一次的話這個字之後的位置全部偏掉，靠近文末的還會查到 undefined
+      const low = ch.toLowerCase();
+      flat += low;
+      for (let k = 0; k < low.length; k++) map.push(i);
     }
     i += ch.length;
   }
@@ -154,16 +160,19 @@ export function wordCount(text: string): number {
 // 自己）。storeHtml 存檔前一律跑一次（新存、replace、匯入、伺服器抓網頁、網頁編輯、版本還原都經它）；既有文章由
 // POST /api/v1/links/fix-all 排 fix-links 工作補（fixDocLinks）。
 //   - 只認 http(s) 原文網址；`#錨點` 不動（文內跳轉）；已是絕對網址（含 mailto: / data:）new URL 後不變、不改
-//   - `/img/` 開頭不動：那是搬到 R2 的圖（src/images.ts），API 輸出時才補成 JReader 自己的網址
+//   - `/img/<32 碼 hex>.<副檔名>` 不動：那是搬到 R2 的圖（src/images.ts），API 輸出時才補成 JReader 自己的網址。
+//     只認這個檔名形狀——原站自己的 `/img/photo.jpg` 照樣要補成原站網址
 //   - 屬性值是原始字串（實體沒解開），先解開再算、寫回時 & 再編回 &amp;
 //   - srcset 以「逗號＋空白」拆候選
 // 回 { html, changed }：changed＝改了幾個屬性（0 就是原字串）
+// 已搬到 R2 的圖在 HTML 裡的樣子（檔名規則同 src/images.ts NAME_RE）
+export const MIRRORED_IMG = /^\/img\/[0-9a-f]{32}\.[a-z0-9]{2,5}$/;
 export async function absolutizeLinks(html: string, base: string | null | undefined): Promise<{ html: string; changed: number }> {
   if (!base || !/^https?:\/\//i.test(base) || !html) return { html, changed: 0 };
   let changed = 0;
   const abs = (raw: string): string | null => {
     const v = decodeEntities(raw).trim();
-    if (!v || v[0] === '#' || v.startsWith('/img/')) return null;
+    if (!v || v[0] === '#' || MIRRORED_IMG.test(v)) return null;
     try {
       const out = new URL(v, base).href;
       return out === v ? null : out.replace(/&/g, '&amp;');

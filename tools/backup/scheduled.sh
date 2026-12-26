@@ -19,7 +19,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LABEL="app.jread.jreader-backup"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 APP="$HOME/Library/Application Support/JReader-backup"   # 排程實際執行的那一份（install 複製過去）
-DIR="${JREADER_BACKUP_DIR:-$HOME/JReader-backups}"
+# 備份資料夾跟 index.mjs 讀同一個設定：環境變數優先，其次是這一份根目錄的 .env，都沒有才用預設
+DIR="${JREADER_BACKUP_DIR:-}"
+[ -z "$DIR" ] && [ -f "$ROOT/.env" ] && DIR="$(sed -n 's/^JREADER_BACKUP_DIR=//p' "$ROOT/.env" | tail -1 | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//')"
+DIR="${DIR:-$HOME/JReader-backups}"
 LOGS="$DIR/logs"
 LAST_OK="$DIR/.last-success"       # 內容：成功時間（epoch 秒）
 TIMEOUT_SEC=$((2 * 3600))          # 整次備份的上限；第一次全量約 7GB 也夠
@@ -27,7 +30,8 @@ WARN_DAYS=3
 NODE="$(command -v node || true)"
 for c in /usr/local/bin/node /opt/homebrew/bin/node; do [ -z "$NODE" ] && [ -x "$c" ] && NODE="$c"; done
 
-notify() { /usr/bin/osascript -e "display notification \"$2\" with title \"$1\" sound name \"Basso\"" >/dev/null 2>&1 || true; }
+# 訊息當參數傳給 AppleScript，不拼進程式碼：log 內容裡的引號、反斜線不會讓通知發不出去
+notify() { /usr/bin/osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"' -e 'end run' "$1" "$2" >/dev/null 2>&1 || true; }
 days_since_ok() {
   [ -f "$LAST_OK" ] || { echo 9999; return; }
   echo $(( ( $(date +%s) - $(cat "$LAST_OK") ) / 86400 ))
@@ -54,7 +58,7 @@ run_backup() {
     return 0
   fi
   echo "FAILED（結束碼 ${code}）" >> "$log"
-  notify "JReader 備份失敗" "$(tail -3 "$log" | head -1 | cut -c1-120)（log：${log}）"
+  notify "JReader 備份失敗" "$(tail -2 "$log" | head -1 | cut -c1-120)（log：${log}）"
   return 1
 }
 

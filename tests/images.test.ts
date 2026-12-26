@@ -7,7 +7,7 @@
 
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { externalImageUrls, fetchImage, MAX_ATTEMPTS, mirrorDocImages, wikimediaStandardThumb } from '../src/images';
+import { externalImageUrls, fetchImage, MAX_ATTEMPTS, mirrorDocImages, rewriteImages, wikimediaStandardThumb } from '../src/images';
 import { api, BASE, saveDoc } from './helpers';
 
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
@@ -53,6 +53,24 @@ describe('維基百科縮圖寬度', () => {
 });
 
 describe('mirrorDocImages', () => {
+  it('rewriteImages：只拿掉圖搬好了的那個 <picture> 的 <source>，沒搬成的留著', async () => {
+    const html = '<picture><source srcset="https://a.com/1.webp"><img src="https://a.com/1.png"></picture>'
+      + '<picture><source srcset="https://a.com/2.webp"><img src="https://a.com/2.png"></picture>';
+    expect(await rewriteImages(html, new Map([['https://a.com/1.png', 'img/x.png']]))).toBe(
+      '<picture><img src="/img/x.png"></picture><picture><source srcset="https://a.com/2.webp"><img src="https://a.com/2.png"></picture>');
+  });
+
+  it('fetchImage：沒有 Content-Length 的超大回應邊讀邊停（TOO_LARGE）；上傳檔案的 jreader-file: 不當 Referer 送', async () => {
+    const big = new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(new Uint8Array(1024 * 1024)); } }); // 永遠讀不完
+    let referer: string | null = 'unset';
+    const r = await fetchImage('https://a.com/huge.png', 'jreader-file:abc', async (_u, init) => {
+      referer = new Headers(init?.headers).get('Referer');
+      return new Response(big, { headers: { 'Content-Type': 'image/png' } });
+    });
+    expect(r).toEqual({ ok: false, error: 'TOO_LARGE' });
+    expect(referer).toBeNull();
+  });
+
   it('存 R2、改寫 src、拿掉 srcset 與 <picture><source>、記引用、不動 updated_at；API 輸出絕對網址；/img/ 不用登入', async () => {
     const { id } = await saveDoc({ html: '<p>文<picture><source srcset="https://a.com/1.webp"><img src="https://a.com/1.png" srcset="https://a.com/1@2x.png 2x" sizes="100vw"></picture><img src="https://a.com/2.jpg"></p>' });
     const before = await docRow(id);

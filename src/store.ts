@@ -170,14 +170,10 @@ export async function tagsFor(env: Env, ids: string[]): Promise<Map<string, { na
   return out;
 }
 
-// D1 row → Readwise v3 list 的 document 形狀
 // 垃圾桶保留天數：只在這裡定義（排程清除、purge_at、回給 JRead 的 trash_keep_days 都從這裡來）
 export const TRASH_KEEP_DAYS = 30;
 export const TRASH_KEEP_MS = TRASH_KEEP_DAYS * 86400000;
 
-// JReader 網頁版裡這篇文章的網址（單一資料源：list 的 url、存文章 / 建重點的回應、export 的 reader_url、MCP 的 reader_url）。
-// 頁面在 /core/reader/article.html（src/web.ts pageFor）。2026-12-01 前寫成 /article.html?id=，那個路徑沒有頁面（404），
-// JRead 不讀這個欄位所以沒人發現
 // 文章摘要（文章資訊「產生摘要」，src/ai-summary.ts）。不動 updated_at：補摘要不該讓文章跳到 Inbox 最上面（同筆記）
 export async function setDocumentSummary(env: Env, id: string, summary: string): Promise<void> {
   await env.DB.prepare('UPDATE documents SET summary = ? WHERE id = ? AND user_id = ?').bind(summary, id, uid(env)).run();
@@ -193,6 +189,8 @@ export async function setDocumentMeta(env: Env, id: string, meta: DocMeta, at: s
     .bind(...keys.map((k) => meta[k]), at, id, uid(env)).run();
 }
 
+// JReader 網頁版裡這篇文章的網址（單一資料源：list 的 url、存文章 / 建重點的回應、export 的 reader_url、MCP 的 reader_url）。
+// 頁面在 /core/reader/article.html（src/web.ts pageFor）
 export function readerUrl(origin: string, id: string): string {
   return `${origin}/core/reader/article.html?id=${encodeURIComponent(id)}`;
 }
@@ -288,6 +286,7 @@ export async function copyDocumentTo(
   return { id, created, highlights: copied, sent, text };
 }
 
+// D1 row → Readwise v3 list 的 document 形狀
 // shareBase：分享網址前段（src/share.ts shareBase）；給了且這篇有分享就回 share_url
 export function toReadwiseDoc(row: DocRow, tags: { name: string; created_at: string }[], origin: string, html?: string, shareBase?: string, defaultThumb: string | null = null) {
   // Readwise tags 是物件：key＝小寫名稱、value { name, type, created }
@@ -338,7 +337,7 @@ export function toReadwiseDoc(row: DocRow, tags: { name: string; created_at: str
     status: row.status,
     // JReader 擴充：在垃圾桶的時間（null＝不在垃圾桶）
     deleted_at: row.deleted_at ?? null,
-    // 預定自動永久刪除的時間（deleted_at + 30 天，src/api.ts TRASH_KEEP_DAYS）。JRead 顯示「N 天後自動永久刪除」用這個，
+    // 預定自動永久刪除的時間（deleted_at + TRASH_KEEP_DAYS 天）。JRead 顯示「N 天後自動永久刪除」用這個，
     // 不自己算——天數只寫在伺服器
     purge_at: row.deleted_at ? new Date(Date.parse(row.deleted_at) + TRASH_KEEP_MS).toISOString() : null,
     // 垃圾桶保留天數（JRead 2026-11-24 交接單要求）：JRead 的刪除確認、垃圾桶說明、文章資訊面板讀這個，不再寫死 30

@@ -19,7 +19,8 @@
 
 import { OWNER_ID, type User } from './auth';
 import { adminPage, esc, fmtDate, fmtNum } from './shares-admin';
-import { readHtml, type DocRow } from './store';
+import { publicFile } from './files';
+import { parseSharedFrom, readHtml, type DocRow } from './store';
 import { absolutizeImages } from './images';
 import { semanticEnabled } from './semantic';
 import { raindropEnabled } from './raindrop';
@@ -29,7 +30,7 @@ import {
   AI_LABELS, AI_PROVIDER_IDS, aiKeyStorageEnabled, cleanModel, compatKeyOrphaned, DEFAULT_MODELS, getStoredAi, normalizeBaseUrl, parseProvider, setAiKey, setAiPrefs,
   storedConfig, validateAiKey, type AiProvider,
 } from './ai-config';
-import { isAdmin, isSameOriginForm, isTopLevelNavigation, sha256Hex, ulid, uid, type Env } from './util';
+import { isAdmin, isSameOriginForm, isTopLevelNavigation, safeDecode, sha256Hex, ulid, uid, type Env } from './util';
 import { htmlLang, isEn, t } from './i18n';
 
 const DAYS = 30;
@@ -79,8 +80,8 @@ function taipeiDay(ms: number): string {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
-// 只收同源表單（Origin 是自己；沒帶 Origin 時看 Sec-Fetch-Site）——擋別的網站偷偷送表單
-
+// email 唯一索引擋下來的（其他資料庫錯誤照樣往上丟，不要全部顯示成「email 已有帳號」）
+const isUniqueError = (e: unknown) => /UNIQUE/i.test(String((e as Error)?.message ?? e));
 const forbidden = (user: User) => page(t('沒有權限 · JReader'), `<p class="empty">${t('沒有權限')}</p>`, user, 403);
 const notFound = (user: User) => page(t('找不到 · JReader'), `<p class="empty">${t('找不到這個帳號')}</p>`, user, 404);
 const redirect = (req: Request, to: string) => Response.redirect(new URL(to, req.url).toString(), 303);
@@ -472,7 +473,7 @@ function runResult(r: RunRow, state: RunState): string {
   ].filter(Boolean).join('<br>');
   const why = state === 'interrupted' ? t('沒有結束紀錄：伺服器在這裡被中止（下載途中重新部署、超過 CPU 或記憶體上限），或連線被切斷')
     : state === 'aborted' ? t('下載的那一端中斷了（關掉分頁、取消下載、網路斷線或電腦睡眠）')
-      : state === 'running' ? '' : '';
+      : '';
   return `<details><summary>${tag}</summary><div class="run-d">${why ? `${why}<br>` : ''}${where}${r.error ? `<br><span class="token">${esc(r.error)}</span>` : ''}</div></details>`;
 }
 
@@ -484,6 +485,7 @@ async function backupsPage(env: Env, user: User): Promise<Response> {
     .bind(...(kind === 'zip' ? [kind, user.id] : [kind])).first<RunRow>();
   const ago = (iso: string) => {
     const days = Math.floor((now - Date.parse(iso)) / DAY_MS);
+    if (Number.isNaN(days)) return '—';
     return days <= 0 ? t('今天') : t('{n} 天前', { n: days });
   };
   const lastLine = (r: RunRow | null) => (r?.finished_at ? `${fmtDate(r.finished_at)}${isEn() ? ' (' : '（'}${ago(r.finished_at)}${isEn() ? ')' : '）'}` : t('還沒有'));
@@ -671,7 +673,9 @@ export async function writeBackup(env: Env, target: UserRow, origin: string, wri
     const htmls = prefetchOrdered(results, (r) => r.html_key ? readHtml(env, { html_key: r.html_key }) : Promise.resolve(''), { max: 16 });
     for (const r of results) {
       // 內部欄位（R2 key、語意搜尋、Raindrop 書籤 id、rowid）不放；其他原封不動
-      const { _rowid, user_id, html_key, embed_chunks, embedded_at, raindrop_id, ...rest } = r;
+      // file 只留檔名、類型、大小（R2 key 不放，zip 也不含原檔）；shared_from 不放寄件人的帳號 id（同 v3 list）
+      const { _rowid, user_id, html_key, embed_chunks, embedded_at, raindrop_id, file: rawFile, shared_from: rawFrom, ...rest0 } = r;
+      const rest = { ...rest0, file: publicFile(rawFile as string | null), shared_from: parseSharedFrom(rawFrom as string | null) };
       const tags = tagMap.get(r.id) ?? [];
       const html = (await htmls.next()).value as string;
       const file = html ? `html/${r.id}.html` : null;
@@ -821,7 +825,8 @@ export async function adminRoute(req: Request, env: Env, path: string, user: Use
       const id = ulid();
       try {
         await env.DB.prepare('INSERT INTO users (id, name, email, role, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, name, email, role, new Date().toISOString()).run();
-      } catch {
+      } catch (e) {
+        if (!isUniqueError(e)) throw e;
         return usersPage(req, env, user, t('這個 email 已經有帳號了'));
       }
       const token = await createToken(env, id, t('第一個 token'));
@@ -833,7 +838,8 @@ export async function adminRoute(req: Request, env: Env, path: string, user: Use
 
   const m = /^\/admin\/users\/([^/]+)(?:\/(tokens|update|disable|enable|delete)(?:\/([^/]+)\/(revoke))?)?$/.exec(path);
   if (!m) return null;
-  const targetId = decodeURIComponent(m[1]);
+  const targetId = safeDecode(m[1]);
+  if (targetId == null) return notFound(user);
   const action = m[2];
   // 一般帳號：只能看自己的、管自己的 token
   if (targetId !== uid(env) && !isAdmin(env)) return forbidden(user);
@@ -845,7 +851,7 @@ export async function adminRoute(req: Request, env: Env, path: string, user: Use
   if (req.method !== 'POST') return null;
 
   if (action === 'tokens' && m[4] === 'revoke') {
-    await env.DB.prepare('DELETE FROM api_tokens WHERE id = ? AND user_id = ?').bind(decodeURIComponent(m[3]), target.id).run();
+    await env.DB.prepare('DELETE FROM api_tokens WHERE id = ? AND user_id = ?').bind(safeDecode(m[3]) ?? '', target.id).run();
     return redirect(req, base);
   }
   if (action === 'tokens' && !m[3]) {
@@ -869,7 +875,8 @@ export async function adminRoute(req: Request, env: Env, path: string, user: Use
       if (error) return userPage(env, user, target, '', error);
       try {
         await env.DB.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').bind(name, email, target.id).run();
-      } catch {
+      } catch (e) {
+        if (!isUniqueError(e)) throw e;
         return userPage(env, user, target, '', t('這個 email 已經有帳號了'));
       }
     }
@@ -891,7 +898,7 @@ export async function adminRoute(req: Request, env: Env, path: string, user: Use
       env.DB.prepare('DELETE FROM api_tokens WHERE user_id = ?').bind(target.id),
       env.DB.prepare('DELETE FROM highlights WHERE user_id = ?').bind(target.id), // 文章都刪光後留下的軟刪除重點
       env.DB.prepare('DELETE FROM search_history WHERE user_id = ?').bind(target.id),
-      env.DB.prepare('DELETE FROM doc_sends WHERE from_user = ?').bind(target.id),
+      env.DB.prepare('DELETE FROM doc_sends WHERE from_user = ? OR to_user = ?').bind(target.id, target.id), // 寄出的與收到的紀錄
       env.DB.prepare('DELETE FROM backup_runs WHERE user_id = ?').bind(target.id),
       env.DB.prepare('DELETE FROM users WHERE id = ?').bind(target.id),
     ]);

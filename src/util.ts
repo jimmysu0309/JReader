@@ -57,7 +57,8 @@ export const CORS_HEADERS: Record<string, string> = {
   // 在 * 底下瀏覽器不會帶 credentials，跨來源用不了 cookie。
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Gemini-Key', // X-Gemini-Key：AI 搜尋（src/ai-search.ts）
+  // X-AI-*、X-Gemini-Key：AI 搜尋與摘要帶使用者自己的供應商設定（src/ai-search.ts requestConfig）
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-AI-Provider, X-AI-Key, X-AI-Model, X-AI-Base-URL, X-Gemini-Key',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -66,6 +67,46 @@ export function json(body: unknown, status = 200, headers: Record<string, string
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers },
   });
+}
+
+// 把一個 body 讀成位元組，邊讀邊數：超過 maxBytes 就停、回 null（不靠 Content-Length——分塊傳送沒有這個標頭，
+// 整份讀進記憶體才量會先吃滿 Worker 的 128MB）。請求 body、伺服器抓網頁、抓圖共用
+export async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
+  return out;
+}
+
+// 讀 JSON 物件 body。body＝物件；tooLarge＝超過上限；bad＝不是 JSON 物件
+export async function readJson(req: Request, maxBytes: number): Promise<{ body?: Record<string, unknown>; tooLarge?: boolean; bad?: boolean }> {
+  const len = Number(req.headers.get('Content-Length'));
+  if (Number.isFinite(len) && len > maxBytes) return { tooLarge: true };
+  const bytes = await readCapped(req.body, maxBytes);
+  if (!bytes) return { tooLarge: true };
+  try {
+    const v = JSON.parse(new TextDecoder().decode(bytes));
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return { bad: true };
+    return { body: v as Record<string, unknown> };
+  } catch {
+    return { bad: true };
+  }
+}
+
+// 路徑參數解 % 編碼；編碼壞掉（decodeURIComponent 丟 URIError）回 null，呼叫端當作找不到
+export function safeDecode(s: string): string | null {
+  try { return decodeURIComponent(s); } catch { return null; }
 }
 
 export function noContent(): Response {

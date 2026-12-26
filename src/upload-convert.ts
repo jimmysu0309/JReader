@@ -66,8 +66,13 @@ export function markdownToArticle(src: string, filename: string): Converted {
   let title = one(data.title);
   if (!title) {
     // 沒有 front matter 標題：內文第一個非空白行是 `# 標題` 就拿來當標題，並從內文拿掉（閱讀頁會另外顯示標題）
-    const h1 = /^\s*#[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/.exec(md);
-    if (h1) { title = h1[1].trim(); md = md.slice(h1[0].length); }
+    // 尾端的空白與收尾的 # 用字串操作去掉，不寫進 regex：`(.+?)[ \t]*#*[ \t]*` 遇到一長串空白會回溯到三次方
+    const h1 = /^\s*#[ \t]+([^\r\n]*)(?:\r?\n|$)/.exec(md);
+    let h1Text = h1 ? h1[1].trimEnd() : '';
+    let end = h1Text.length;
+    while (end > 0 && h1Text[end - 1] === '#') end--;
+    h1Text = h1Text.slice(0, end).trim();
+    if (h1 && h1Text) { title = h1Text; md = md.slice(h1[0].length); }
   }
   const html = marked.parse(md, { async: false, gfm: true, breaks: false }) as string;
   return {

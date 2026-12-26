@@ -104,9 +104,12 @@ export function readTools(tools: McpTool[]): ToolDef[] {
     .filter((t) => t && READ_TOOLS.includes(t.name) && t.annotations?.readOnlyHint !== false)
     .map((t) => ({ name: t.name, description: String(t.description ?? ''), schema: t.inputSchema ?? { type: 'object', properties: {} } }));
 }
-// Gemini functionDeclarations（測試直接驗這個形狀）
+// Gemini functionDeclarations（geminiAdapter 與測試用同一份）
+function geminiDeclarations(tools: ToolDef[]) {
+  return tools.map((t) => ({ name: t.name, description: t.description, parameters: toGeminiSchema(t.schema) }));
+}
 export function toolDeclarations(tools: McpTool[]) {
-  return readTools(tools).map((t) => ({ name: t.name, description: t.description, parameters: toGeminiSchema(t.schema) }));
+  return geminiDeclarations(readTools(tools));
 }
 // Claude / OpenAI 收標準 JSON Schema：只拿掉 $schema
 function jsonSchema(s: any): any {
@@ -141,7 +144,7 @@ const objArgs = (v: unknown): Record<string, unknown> => (v && typeof v === 'obj
 
 // Gemini（generateContent）：history＝contents
 function geminiAdapter(cfg: AiConfig, tools: ToolDef[], contents: any[]): Adapter {
-  const decls = tools.map((t) => ({ name: t.name, description: t.description, parameters: toGeminiSchema(t.schema) }));
+  const decls = geminiDeclarations(tools);
   return {
     async step(final) {
       const body: any = { systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] }, contents, tools: [{ functionDeclarations: decls }] };
@@ -303,9 +306,13 @@ async function httpJson(url: string, headers: Record<string, string>, body: unkn
     // 400 也可能是 key 格式錯（Gemini 的 API_KEY_INVALID、相容服務的 invalid api key）；404＝模型名不對（或相容服務網址錯）；
     // 429 分兩種：額度用完（OpenAI insufficient_quota，要儲值）跟暫時限流
     const t = await res.text().catch(() => '');
-    if (res.status === 429) return /insufficient_quota|billing|credit/i.test(t) ? { error: 'AI_QUOTA', status: 429 } : { error: 'AI_RATE_LIMIT', status: 429 };
+    // 額度用完只認明確的字樣：Gemini 一般限流的訊息本身就有「check your plan and billing details」，看到 billing 就當
+    // 額度用完會把每分鐘限流顯示成要儲值
+    if (res.status === 429) return /insufficient_quota|credit balance|exceeded your current quota.*billing.*per ?day/is.test(t) ? { error: 'AI_QUOTA', status: 429 } : { error: 'AI_RATE_LIMIT', status: 429 };
     if (res.status === 400 && /API_KEY|api key/i.test(t)) return { error: 'AI_AUTH', status: 400 };
-    if (res.status === 404 || /model/i.test(t) && /not found|does not exist|not supported|invalid/i.test(t)) return { error: 'AI_MODEL', status: res.status };
+    // 模型名不對：404，或訊息明講找不到模型。不看 invalid——OpenAI 的 400 一律帶 invalid_request_error，
+    // 「超過模型的 context 長度」會被當成模型名打錯
+    if (res.status === 404 || /model_not_found/i.test(t) || /model/i.test(t) && /not found|does not exist|not supported/i.test(t)) return { error: 'AI_MODEL', status: res.status };
     return { error: 'AI_HTTP', status: res.status };
   }
   try { return { data: await res.json() }; } catch { return { error: 'AI_HTTP', status: res.status }; }

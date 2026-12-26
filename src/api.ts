@@ -4,15 +4,15 @@ import { parseFile } from './files';
 import { htmlToText, locateAllInText, locateInText, looseKey, pickOccurrence, textStats } from './html';
 import { indexDocument, removeFromIndex } from './search';
 import { defaultThumbUrl, relativizeImages, releaseDocImages } from './images';
-import { removeEmbeddings, semanticEnabled } from './semantic';
+import { queueMissingEmbeds, removeEmbeddings, semanticEnabled } from './semantic';
 import { deleteVersions, keepBeforeEdit, lastEditAt } from './versions';
 import { shareBase, stopSharingTrashed } from './share';
 import { queueRaindrop, raindropInitialState } from './raindrop';
 import {
-  addTagStatement, fillLeadImage, readerUrl, readHtml, relocateHighlights, setDocumentMeta, storeHtml, tagStatements, tagsFor, toReadwiseDoc, TRASH_KEEP_DAYS, writeTextStats, type DocRow,
+  addTagStatement, fillLeadImage, readerUrl, readHtml, relocateHighlights, setDocumentMeta, SHARE_TAG, storeHtml, tagStatements, tagsFor, toReadwiseDoc, TRASH_KEEP_DAYS, writeTextStats, type DocRow,
 } from './store';
 import {
-  b64urlDecode, b64urlEncode, json, mapLocation, normalizeUrl, noContent, nowIso, str, toIso, uid, ulid, type Env,
+  b64urlDecode, b64urlEncode, json, mapLocation, normalizeUrl, noContent, nowIso, readJson, str, toIso, uid, ulid, type Env,
 } from './util';
 import { t } from './i18n';
 
@@ -22,24 +22,9 @@ const LIST_PAGE_SIZE = 100;
 const EXPORT_PAGE_SIZE = 100; // 每頁文件數
 const IN_PROGRESS_DONE_AT = 0.98; // 進度到這裡算讀完，不列進 Progress 分頁
 const IN_PROGRESS_MAX = 100; // Progress 分頁最多列幾篇（一頁就給完，不給下一頁游標）
-const NOTES_MAX = 20000;
+export const NOTES_MAX = 20000; // 文章筆記與摘要的字數上限（MCP append_note、AI 摘要共用）
 
 type Json = Record<string, unknown>;
-
-async function readJson(req: Request, maxBytes: number): Promise<{ body?: Json; tooLarge?: boolean; bad?: boolean }> {
-  const len = Number(req.headers.get('Content-Length'));
-  if (Number.isFinite(len) && len > maxBytes) return { tooLarge: true };
-  const text = await req.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) return { tooLarge: true };
-  try {
-    const v = JSON.parse(text);
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return { bad: true };
-    return { body: v as Json };
-  } catch {
-    return { bad: true };
-  }
-}
-
 
 // ---------------------------------------------------------------------------
 // POST /api/v1/save（docs/api-save.md）
@@ -122,6 +107,7 @@ export async function save(req: Request, env: Env): Promise<Response> {
     if (text != null) await relocateHighlights(env, existing.id, text);
     await indexDocument(env, existing.id, text ?? undefined);
     if (!html) await env.JOBS.send({ type: 'fetch-article', id: existing.id });
+    if (tags) await queueRaindrop(env, [existing.id]); // 標籤整組換過：同步到 Raindrop（同 PUT tags）
     if (restored) return json({ id: existing.id, url, location: existing.location, status, restored: true }, 201);
     return json({ id: existing.id, url, location: existing.location, status, existed: true, replaced: true });
   }
@@ -246,12 +232,12 @@ export async function list(req: Request, env: Env): Promise<Response> {
     args.push(cur[0], cur[0], cur[1]);
   }
   const whereSql = `WHERE ${where.join(' AND ')}`;
+  const pageSize = inProgress ? Math.min(IN_PROGRESS_MAX, LIST_PAGE_SIZE) : LIST_PAGE_SIZE;
   const [{ results: rows }, countRow] = await Promise.all([
     env.DB.prepare(`SELECT d.* FROM documents d ${whereSql} ORDER BY ${sortCol} DESC, d.id DESC LIMIT ?`)
-      .bind(...args, (inProgress ? Math.min(IN_PROGRESS_MAX, LIST_PAGE_SIZE) : LIST_PAGE_SIZE) + 1).all<DocRow>(),
+      .bind(...args, pageSize + 1).all<DocRow>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM documents d ${countWhere}`).bind(...countArgs).first<{ n: number }>(),
   ]);
-  const pageSize = inProgress ? Math.min(IN_PROGRESS_MAX, LIST_PAGE_SIZE) : LIST_PAGE_SIZE;
   const page = rows.slice(0, pageSize);
   const next = !inProgress && rows.length > pageSize ? page[page.length - 1] : null;
   // 單篇查詢時補算 0003 之前存的文件的中英字數（文章資訊面板讀單篇），算完寫回，下次就有
@@ -267,7 +253,8 @@ export async function list(req: Request, env: Env): Promise<Response> {
   const withHtml = p.get('withHtmlContent') === 'true';
   const htmls = withHtml ? await Promise.all(page.map((r) => readHtml(env, r))) : null;
   const sb = shareBase(env, u.origin);
-  const results = page.map((r, i) => toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, htmls ? htmls[i] : undefined, sb, defaultThumbUrl(env, u.origin)));
+  const thumb = defaultThumbUrl(env, u.origin);
+  const results = page.map((r, i) => toReadwiseDoc(r, tags.get(r.id) ?? [], u.origin, htmls ? htmls[i] : undefined, sb, thumb));
   return json({
     count: inProgress ? Math.min(countRow?.n ?? results.length, IN_PROGRESS_MAX) : (countRow?.n ?? results.length),
     nextPageCursor: next ? b64urlEncode(JSON.stringify([inTrash ? next.deleted_at : inProgress ? next.last_read_at
@@ -338,7 +325,9 @@ export async function update(req: Request, env: Env, id: string): Promise<Respon
   }
   if (b.reading_progress !== undefined) {
     const v = Number(b.reading_progress);
-    if (b.reading_progress === null || typeof b.reading_progress === 'boolean' || !Number.isFinite(v) || v < 0 || v > 1) {
+    // 只收數字或數字字串：Number('')、Number([]) 都是 0，不擋會把進度歸零
+    const okType = typeof b.reading_progress === 'number' || (typeof b.reading_progress === 'string' && b.reading_progress.trim() !== '');
+    if (!okType || !Number.isFinite(v) || v < 0 || v > 1) {
       return json({ reading_progress: [t('必須是 0 到 1 的數字')] }, 400);
     }
     sets.push('reading_progress = ?', 'last_read_at = ?'); args.push(v, at);
@@ -474,6 +463,7 @@ export async function trashDocument(_req: Request, env: Env, id: string): Promis
 export async function restoreDocument(_req: Request, env: Env, id: string): Promise<Response> {
   const r = await env.DB.prepare(RESTORE_SQL).bind(id, uid(env)).run();
   if (!r.meta.changes) return json({ error: 'NOT_FOUND' }, 404);
+  await queueMissingEmbeds(env, [id]);
   const row = await env.DB.prepare('SELECT location FROM documents WHERE id = ?').bind(id).first<{ location: string }>();
   return json({ id, location: row!.location });
 }
@@ -492,8 +482,12 @@ export async function purgeExpiredTrash(env: Env, now = Date.now()): Promise<num
   const cutoff = new Date(now - TRASH_KEEP_DAYS * 86400000).toISOString();
   const { results } = await env.DB.prepare('SELECT id FROM documents WHERE deleted_at IS NOT NULL AND deleted_at < ? ORDER BY deleted_at LIMIT ?')
     .bind(cutoff, TRASH_PURGE_BATCH).all<{ id: string }>();
-  for (const r of results) await purgeDocument(env, r.id, null);
-  return results.length;
+  // 一篇刪不掉不擋其他篇：清單依刪除時間排，同一篇每天都排第一，讓它丟出去會卡住之後所有的清除
+  let n = 0;
+  for (const r of results) {
+    try { if (await purgeDocument(env, r.id, null)) n++; } catch (e) { console.error('[jreader] 垃圾桶自動清除失敗', r.id, e); }
+  }
+  return n;
 }
 
 // POST /api/v1/documents/batch：一次處理多篇（JRead 清單多選）
@@ -533,7 +527,8 @@ export async function batchDocuments(req: Request, env: Env): Promise<Response> 
     return json({ action, updated: n });
   } else if (action === 'tag') {
     const tag = typeof b.tag === 'string' ? b.tag.trim() : '';
-    if (!tag || tag.length > 100) return json({ error: 'INVALID_TAG' }, 400);
+    // jshared 跟著分享狀態走（store.ts SHARE_TAG）：手動加上去之後整組覆蓋標籤的路不會刪它，會拿不掉
+    if (!tag || tag.length > 100 || tag.toLowerCase() === SHARE_TAG) return json({ error: 'INVALID_TAG' }, 400);
     // 同 setTags：改標籤會更新 updated_at
     stmts = ids.map((id) => addTagStatement(env, id, tag, at));
     const res = await env.DB.batch(stmts);
@@ -546,6 +541,7 @@ export async function batchDocuments(req: Request, env: Env): Promise<Response> 
   }
   const res = await env.DB.batch(stmts);
   if (action === 'trash') await stopSharingTrashed(env, ids.filter((_, i) => res[i].meta.changes));
+  else await queueMissingEmbeds(env, ids); // 還原、搬資料夾都會拿出垃圾桶
   return json({ action, updated: res.reduce((n, r) => n + (r.meta.changes ? 1 : 0), 0) });
 }
 
