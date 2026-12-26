@@ -995,32 +995,3 @@ export async function setTextshots(req: Request, env: Env, id: string): Promise<
   if (!r.meta.changes) return json({ error: 'NOT_FOUND' }, 404);
   return json({ id, textshots: out });
 }
-
-// POST /api/v1/images/fill-lead-all?after=&limit=（管理員、只收 token；tools/fill-lead-images.mjs）：替既有「沒封面、有內文」的文章排
-// fill-lead-image 工作（store.ts fillDocLeadImage）。分批：回 { queued, next }，同 fix-all。可以重跑：補過的不再列
-export async function fillLeadAll(req: Request, env: Env): Promise<Response> {
-  const p = new URL(req.url).searchParams;
-  const after = p.get('after') ?? '';
-  const limit = Math.min(500, Math.max(1, Number(p.get('limit')) || 200));
-  const { results } = await env.DB.prepare(`SELECT id FROM documents WHERE id > ? AND html_key IS NOT NULL
-    AND (image_url IS NULL OR trim(image_url) = '') ORDER BY id LIMIT ?`).bind(after, limit).all<{ id: string }>();
-  for (let i = 0; i < results.length; i += 100) {
-    await env.JOBS.sendBatch(results.slice(i, i + 100).map((r) => ({ body: { type: 'fill-lead-image' as const, id: r.id } })));
-  }
-  return json({ queued: results.length, next: results.length === limit ? results[results.length - 1].id : null });
-}
-
-// POST /api/v1/links/fix-all?after=&limit=（管理員、只收 token；tools/fix-links.mjs）：替既有文章排 fix-links 工作，把 HTML 裡的
-// 相對網址補成原文網址（store.ts fixDocLinks）。分批：回 { queued, next }，next 為 null 就排完了。跟 mirror-all 同一個形狀
-export async function fixLinksAll(req: Request, env: Env): Promise<Response> {
-  const p = new URL(req.url).searchParams;
-  const after = p.get('after') ?? '';
-  const limit = Math.min(500, Math.max(1, Number(p.get('limit')) || 200));
-  const { results } = await env.DB.prepare('SELECT id FROM documents WHERE id > ? AND html_key IS NOT NULL ORDER BY id LIMIT ?')
-    .bind(after, limit).all<{ id: string }>();
-  // Queues 的 sendBatch 一次最多 100 則
-  for (let i = 0; i < results.length; i += 100) {
-    await env.JOBS.sendBatch(results.slice(i, i + 100).map((r) => ({ body: { type: 'fix-links' as const, id: r.id } })));
-  }
-  return json({ queued: results.length, next: results.length === limit ? results[results.length - 1].id : null });
-}

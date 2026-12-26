@@ -41,7 +41,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 if (existsSync(path.join(ROOT, '.env'))) process.loadEnvFile(path.join(ROOT, '.env'));
 
 // users、api_tokens：多帳號（migration 0010，2026-11-25）。舊備份沒有這兩個檔，還原時略過（目標的 migration 已建好 owner）
-const TABLES = ['documents', 'document_tags', 'highlights', 'images', 'image_refs', 'users', 'api_tokens'];
+const TABLES = ['documents', 'document_tags', 'highlights', 'images', 'image_refs', 'users', 'api_tokens', 'share_views', 'send_targets', 'doc_sends'];
 const WRITE_MAX = 200;
 const CONCURRENCY = 8;
 const DIR = path.resolve(process.env.JREADER_BACKUP_DIR || path.join(os.homedir(), 'JReader-backups'));

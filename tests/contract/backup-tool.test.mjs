@@ -59,7 +59,7 @@ const runEnv = (extra, dir, url, ...args) => new Promise((resolve) => {
   execFile(process.execPath, [TOOL, ...args], { env: { ...process.env, JREADER_BACKUP_MIRROR: '', JREADER_URL: url, JREADER_TOKEN: 't', JREADER_BACKUP_DIR: dir, JREADER_RESTORE_TOKEN: 't', ...extra } },
     (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr }));
 });
-const emptyTables = () => ({ documents: [], document_tags: [], highlights: [], images: [], image_refs: [], users: [], api_tokens: [] });
+const emptyTables = () => ({ documents: [], document_tags: [], highlights: [], images: [], image_refs: [], users: [], api_tokens: [], share_views: [], send_targets: [], doc_sends: [] });
 
 describe('tools/backup：覆蓋前保留舊版', () => {
   let dir, src, snaps;

@@ -3,9 +3,8 @@
 import { listVersions, restoreVersion } from './versions';
 import {
   batchDocuments, del, emptyTrash, exportHighlights, folderStats, importBatch, list, listTags, purgeDocumentRoute, purgeExpiredTrash, restoreDocument, save, setTags, setTextshots, updateContent, updateMeta,
-  trashDocument, update, v3Save, fixLinksAll, fillLeadAll,
+  trashDocument, update, v3Save,
 } from './api';
-import { fillDocLeadImage, fixDocLinks } from './store';
 import { search } from './search';
 import { aiSearch, aiSearchStatus } from './ai-search';
 import { summarizeDocument } from './ai-summary';
@@ -78,10 +77,6 @@ const ROUTES: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/v1\/trash\/empty$/, emptyTrash],
   // 圖片搬到 R2（tools/mirror-images.mjs）
   ['POST', /^\/api\/v1\/images\/mirror-all$/, mirrorAll],
-  // 既有文章的相對網址補成原文網址（tools/fix-links.mjs）
-  ['POST', /^\/api\/v1\/links\/fix-all$/, fixLinksAll],
-  // 既有沒封面的文章用內文第一張圖補（tools/fill-lead-images.mjs）
-  ['POST', /^\/api\/v1\/images\/fill-lead-all$/, fillLeadAll],
   ['GET', /^\/api\/v1\/images\/status$/, imagesStatus],
   // 備份與還原（tools/backup）
   ['GET', /^\/api\/v1\/backup\/status$/, backupStatus],
@@ -118,7 +113,7 @@ function withCors(res: Response): Response {
 //   - 工具專用端點（備份、匯入、全部搬圖）只收 token：網頁版用不到，cookie 不該打得到
 // Token 不是瀏覽器自動帶的憑證，帶 token 的請求不受影響（JRead 擴充、iOS App、RSS、tools/*）
 const COOKIE_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-const TOKEN_ONLY = /^\/api\/v1\/(backup\/|import$|images\/mirror-all$|images\/fill-lead-all$|links\/fix-all$|embed\/all$)/;
+const TOKEN_ONLY = /^\/api\/v1\/(backup\/|import$|images\/mirror-all$|embed\/all$)/;
 export function isSameOriginRequest(req: Request): boolean {
   const own = new URL(req.url).origin;
   const origin = req.headers.get('Origin');
@@ -126,7 +121,7 @@ export function isSameOriginRequest(req: Request): boolean {
   return req.headers.get('Sec-Fetch-Site') === 'same-origin';
 }
 // 只有管理員能用的端點：整個資料庫的備份還原、全部搬圖、全部補相對網址、全部算向量（不分帳號的維運工具）
-const ADMIN_ONLY = /^\/api\/v1\/(backup\/|images\/mirror-all$|images\/fill-lead-all$|images\/status$|links\/fix-all$|embed\/)/;
+const ADMIN_ONLY = /^\/api\/v1\/(backup\/|images\/mirror-all$|images\/status$|embed\/)/;
 function cookieGuard(req: Request, path: string): Response | null {
   if (req.headers.has('Authorization')) return null;
   if (TOKEN_ONLY.test(path)) return json({ error: 'AUTH', detail: t('這支端點只收 token') }, 401);
@@ -239,8 +234,6 @@ export default {
         if (msg.body.type === 'fetch-article') await fetchArticleJob(env, msg.body.id, msg.attempts >= MAX_ATTEMPTS);
         else if (msg.body.type === 'raindrop') await raindropSync(env, msg.body.id);
         else if (msg.body.type === 'embed') await embedDocument(env, msg.body.id);
-        else if (msg.body.type === 'fix-links') await fixDocLinks(env, msg.body.id);
-        else if (msg.body.type === 'fill-lead-image') await fillDocLeadImage(env, msg.body.id);
         else if (msg.body.type === 'extract-file') await extractFileJob(env, msg.body.id, msg.attempts);
         else if (msg.body.type === 'mirror-images') {
           // 一次搬一部分，還有剩就再排一次同一篇

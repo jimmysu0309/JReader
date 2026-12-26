@@ -1,4 +1,4 @@
-// 從網頁找發布日期（fetch-article 抓網頁、tools/fix-dates 修 Readwise 匯入的錯日期，兩邊共用這一份）
+// 從網頁找發布日期（fetch-article 抓網頁時用）
 //
 // 來源順序：meta 標籤 → JSON-LD 的 datePublished → itemprop="datePublished" → Readability 給的 publishedTime。
 // 每個候選都先過 normalizeDate：只取「年-月-日」，壞格式也救得回來

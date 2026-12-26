@@ -2,15 +2,11 @@
 // 驗：挑圖規則（http(s)、srcset 退路、小圖 / svg / 頭像跳過）；save 新建與 replace、匯入、伺服器抓網頁在 image_url
 //     是空的時補上；送來的 image_url 與 og:image 優先；內文沒圖維持 NULL；網頁編輯不補（清掉的封面不會長回來）
 // 不驗：圖實際多大、是不是主題圖（伺服器沒有版面可量）；圖網址還活不活著（JRead 卡片 onerror 換預設縮圖）；
-//       回填時 Queue 實際跑 fill-lead-image（index.ts 的分派只有一行）
-// 回填（fillDocLeadImage、POST /api/v1/images/fill-lead-all）驗：已搬到 R2 的圖換回原始網址、外部圖直接用、
-//     已有封面不動、不動 updated_at、沒圖不補；fill-lead-all 只列沒封面的、分批
 
 import { env } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { leadImageUrl } from '../src/html';
 import { fetchArticleJob } from '../src/fetch-article';
-import { fillDocLeadImage } from '../src/store';
 import { api, saveDoc } from './helpers';
 
 const imageOf = async (id: string) =>
@@ -108,55 +104,5 @@ describe('伺服器抓網頁', () => {
   it('有 og:image：og:image 優先', async () => {
     expect(await imageOf(await fetchOnce(page('<meta property="og:image" content="https://site.example/og.jpg">'), 'https://site.example/has-og')))
       .toBe('https://site.example/og.jpg');
-  });
-});
-
-describe('既有文章回填', () => {
-  // 模擬修法上線前存的文章：封面是空的，內文直接寫進 R2
-  const old = async (html: string, image_url: string | null = null) => {
-    const { id } = await saveDoc({ html: '<p>只有字</p>', ...(image_url ? { image_url } : {}) });
-    const row = await env.DB.prepare('SELECT html_key, updated_at FROM documents WHERE id = ?').bind(id).first<{ html_key: string; updated_at: string }>();
-    await env.BUCKET.put(row!.html_key, html);
-    return { id, updated_at: row!.updated_at };
-  };
-
-  it('已搬到 R2 的圖：換回 images 表的原始網址；不動 updated_at', async () => {
-    const key = `img/${'ab'.repeat(16)}.jpg`;
-    const { id, updated_at } = await old(`<p>前言</p><img src="/${key}"><img src="https://cdn.ex/second.jpg">`);
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO images (r2_key, original_url, doc_id, status) VALUES (?, ?, ?, 'ready')").bind(key, 'https://orig.ex/a.jpg?x=1&y=2', id),
-      env.DB.prepare('INSERT INTO image_refs (doc_id, r2_key) VALUES (?, ?)').bind(id, key),
-    ]);
-    expect(await fillDocLeadImage(env, id)).toEqual({ filled: true });
-    expect(await imageOf(id)).toBe('https://orig.ex/a.jpg?x=1&y=2');
-    const after = await env.DB.prepare('SELECT updated_at FROM documents WHERE id = ?').bind(id).first<{ updated_at: string }>();
-    expect(after!.updated_at).toBe(updated_at);
-  });
-
-  it('外部圖直接用；已有封面、沒圖、不存在的文章不動', async () => {
-    const a = await old('<p>x</p><img src="https://cdn.ex/ext.jpg">');
-    expect(await fillDocLeadImage(env, a.id)).toEqual({ filled: true });
-    expect(await imageOf(a.id)).toBe('https://cdn.ex/ext.jpg');
-    const b = await old('<img src="https://cdn.ex/ext.jpg">', 'https://og.ex/cover.jpg');
-    expect(await fillDocLeadImage(env, b.id)).toEqual({ filled: false });
-    expect(await imageOf(b.id)).toBe('https://og.ex/cover.jpg');
-    const c = await old('<p>只有字</p><img src="/img/unknown.jpg">');
-    expect(await fillDocLeadImage(env, c.id)).toEqual({ filled: false });
-    expect(await imageOf(c.id)).toBeNull();
-    expect(await fillDocLeadImage(env, 'nope')).toEqual({ filled: false });
-  });
-
-  it('fill-lead-all：只列沒封面的，分批', async () => {
-    const withCover = await old('<p>x</p>', 'https://og.ex/cover.jpg');
-    await old('<p>x</p>'); await old('<p>y</p>');
-    const post = (q: string) => api(`/api/v1/images/fill-lead-all${q}`, { method: 'POST' });
-    const first = await (await post('?limit=1')).json<{ queued: number; next: string | null }>();
-    expect(first.queued).toBe(1);
-    expect(first.next).toBeTruthy();
-    const { results } = await env.DB.prepare("SELECT id FROM documents WHERE html_key IS NOT NULL AND image_url IS NULL").all<{ id: string }>();
-    expect(results.map((r) => r.id)).not.toContain(withCover.id);
-    const all = await (await post('?limit=500')).json<{ queued: number; next: string | null }>();
-    expect(all.queued).toBe(results.length);
-    expect(all.next).toBeNull();
   });
 });

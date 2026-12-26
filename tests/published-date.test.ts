@@ -1,8 +1,8 @@
-// 發布日期解析：src/published-date.ts（fetch-article 與 tools/fix-dates 共用）
+// 發布日期解析：src/published-date.ts（fetch-article 用）
 // 驗：壞格式救回（BIOS monthly 的 "2016-06-01CST…"）、中文日期、不合理年份 / 不存在的日期丟掉；
 //     來源順序 meta → JSON-LD（含 @graph）→ itemprop → Readability；不拿 dateModified；
 //     extractArticle 用的就是這份（JSON-LD 壞格式也能抽到日期）
-// 不驗：真實網站的抽取成功率（tools/fix-dates scan 的報告才看得到）
+// 不驗：真實網站的抽取成功率
 
 import { parseHTML } from 'linkedom';
 import { describe, expect, it } from 'vitest';

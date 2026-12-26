@@ -164,9 +164,7 @@ describe('資料隔離', () => {
     for (const p of ['/api/v1/backup/status', '/api/v1/images/status', '/api/v1/embed/status']) {
       expect((await api(p, { token: b.token })).status).toBe(403);
     }
-    // 2026-12-02：全部補相對網址也是管理員專用（不分帳號改 HTML）
-    expect((await api('/api/v1/links/fix-all', { method: 'POST', token: b.token })).status).toBe(403);
-    expect((await api('/api/v1/images/fill-lead-all', { method: 'POST', token: b.token })).status).toBe(403);
+    expect((await api('/api/v1/images/mirror-all', { method: 'POST', token: b.token })).status).toBe(403);
     expect((await api('/api/v1/backup/status')).status).toBe(200);
     const admin = await newUser('Admin2', null, 'admin');
     expect((await api('/api/v1/backup/status', { token: admin.token })).status).toBe(200);

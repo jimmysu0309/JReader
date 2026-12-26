@@ -50,7 +50,7 @@ export function isAdmin(env: Env): boolean {
   return env.USER_ROLE === 'admin';
 }
 
-export type Job = { type: 'fetch-article'; id: string } | { type: 'mirror-images'; id: string } | { type: 'raindrop'; id: string } | { type: 'embed'; id: string } | { type: 'fix-links'; id: string } | { type: 'fill-lead-image'; id: string } | { type: 'extract-file'; id: string };
+export type Job = { type: 'fetch-article'; id: string } | { type: 'mirror-images'; id: string } | { type: 'raindrop'; id: string } | { type: 'embed'; id: string } | { type: 'extract-file'; id: string };
 
 export const CORS_HEADERS: Record<string, string> = {
   // Token 不是瀏覽器自動帶的憑證，開 * 沒有 CSRF 風險；cookie（Access JWT）請求

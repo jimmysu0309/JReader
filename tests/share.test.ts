@@ -1,10 +1,10 @@
 // 公開分享頁（src/share.ts，SPEC §8）
-// 驗：產生連結（12 碼、同一篇只一個網址、垃圾桶裡不能分享）、清單帶 share_url；分享頁不用登入、
+// 驗：產生連結（12 碼、同一篇只一個網址、垃圾桶裡不能分享、內容還沒抓好不能分享）、清單帶 share_url；分享頁不用登入、
 //     是 JRead article.html 模板＋公開唯讀 host 設定（文章、重點文字與位置）、有 Open Graph 與 noindex、
-//     不含標籤 / 筆記 / 進度；分享網域只開分享頁、圖片與功能選單浮層（公開設定）；撤銷、移到垃圾桶、永久刪除後 404；本機 /s/<slug> 也能開
+//     不含標籤 / 筆記 / 進度；分享網域只開分享頁、圖片與功能選單浮層（公開設定）；撤銷、移到垃圾桶、永久刪除後 404；帳號停用時分享頁 404、重新啟用恢復；本機 /s/<slug> 也能開
 // 不驗：JRead 在瀏覽器裡套版與標重點（JRead 的 spec＋本機 e2e）、LINE / X 實際抓預覽卡
 
-import { SELF } from 'cloudflare:test';
+import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { shareSlugOf } from '../src/share';
 import { api, saveDoc } from './helpers';
@@ -106,5 +106,31 @@ describe('分享連結', () => {
     await api(`/api/v1/documents/${id}`, { method: 'DELETE' });
     expect((await open(third.url)).status).toBe(404);
     expect((await api('/api/v1/documents/nope/share', { method: 'POST' })).status).toBe(404);
+  });
+
+  it('內容還沒抓好（processing / failed）不能分享：409 NOT_READY；已經分享的照舊回既有網址', async () => {
+    const { id } = await saveDoc({ title: '還在抓' });
+    await env.DB.prepare("UPDATE documents SET status = 'processing' WHERE id = ?").bind(id).run();
+    const r = await share(id);
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ error: 'NOT_READY' });
+    await env.DB.prepare("UPDATE documents SET status = 'ready' WHERE id = ?").bind(id).run();
+    expect((await share(id)).status).toBe(201);
+    await env.DB.prepare("UPDATE documents SET status = 'failed' WHERE id = ?").bind(id).run();
+    expect((await share(id)).status).toBe(200);
+  });
+
+  it('帳號停用：他的分享頁 404；重新啟用就恢復（網址不變）', async () => {
+    const { id } = await saveDoc({ title: '停用測試' });
+    const { url } = await (await share(id)).json<{ url: string }>();
+    expect((await open(url)).status).toBe(200);
+    const owner = await env.DB.prepare('SELECT user_id FROM documents WHERE id = ?').bind(id).first<string>('user_id');
+    await env.DB.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').bind(new Date().toISOString(), owner).run();
+    try {
+      expect((await open(url)).status).toBe(404);
+    } finally {
+      await env.DB.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').bind(owner).run();
+    }
+    expect((await open(url)).status).toBe(200);
   });
 });

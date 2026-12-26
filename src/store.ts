@@ -59,44 +59,6 @@ export function writeTextStats(env: Env, id: string, stats: TextStats): Promise<
     .bind(stats.words, stats.cjk, stats.latin, id).run();
 }
 
-// 既有文章補相對網址（Queue 工作 fix-links，POST /api/v1/links/fix-all 排）：只改 R2 裡的 HTML，不動 updated_at（不讓文章
-// 跳到清單最上面；JRead 文章頁本來就會在顯示時補，舊快取照樣能用）、不重建搜尋索引與向量（只改網址、字沒變）。
-// 搬圖工作同時改這篇時以 etag 比對：讀到後被換過就不寫（下次重排再補）。回 changed＝改了幾個屬性
-export async function fixDocLinks(env: Env, id: string): Promise<{ changed: number }> {
-  const row = await env.DB.prepare('SELECT url, html_key FROM documents WHERE id = ?').bind(id).first<{ url: string; html_key: string | null }>();
-  if (!row?.html_key) return { changed: 0 };
-  const obj = await env.BUCKET.get(row.html_key);
-  if (!obj) return { changed: 0 };
-  const r = await absolutizeLinks(await obj.text(), row.url);
-  if (!r.changed) return { changed: 0 };
-  await env.BUCKET.put(row.html_key, r.html, {
-    httpMetadata: { contentType: 'text/html; charset=utf-8' },
-    onlyIf: { etagMatches: obj.etag },
-  });
-  return { changed: r.changed };
-}
-
-// 既有文章補封面（Queue 工作 fill-lead-image，POST /api/v1/images/fill-lead-all 排；2026-12-09 一次性回填）：封面還是空的
-// 才動，規則同存檔時的 fillLeadImage。既有文章的圖多半已搬到 R2（HTML 裡是 /img/<檔名>），先照 images 表換回原始網址再挑——
-// 跟新存的文章一致（新存的在搬圖之前挑，存的就是原始網址）。只寫 image_url，不動 updated_at（文章不跳到清單最上面）。
-// 回 filled＝有沒有補上
-export async function fillDocLeadImage(env: Env, id: string): Promise<{ filled: boolean }> {
-  const row = await env.DB.prepare('SELECT image_url, html_key FROM documents WHERE id = ?').bind(id).first<Pick<DocRow, 'image_url' | 'html_key'>>();
-  if (!row?.html_key || row.image_url?.trim()) return { filled: false };
-  let html = await readHtml(env, row);
-  if (html.includes('"/img/')) {
-    const { results } = await env.DB.prepare(`SELECT i.r2_key, i.original_url FROM image_refs r JOIN images i ON i.r2_key = r.r2_key
-      WHERE r.doc_id = ? AND i.original_url IS NOT NULL`).bind(id).all<{ r2_key: string; original_url: string }>();
-    for (const im of results) {
-      if (/^https?:\/\/[^\s"<>]+$/i.test(im.original_url)) html = html.replaceAll(`src="/${im.r2_key}"`, `src="${im.original_url.replace(/&/g, '&amp;')}"`);
-    }
-  }
-  const lead = await leadImageUrl(html);
-  if (!lead) return { filled: false };
-  await fillLeadImage(env, id, lead);
-  return { filled: true };
-}
-
 export async function readHtml(env: Env, row: Pick<DocRow, 'html_key'>): Promise<string> {
   if (!row.html_key) return '';
   const obj = await env.BUCKET.get(row.html_key);

@@ -15,7 +15,9 @@ import { indexDocument } from './search';
 import { json, type Env } from './util';
 
 // users、api_tokens（多帳號，migration 0010）：token 只有雜湊，還原後各帳號的 token 照樣能用
-export const TABLES = ['documents', 'document_tags', 'highlights', 'images', 'image_refs', 'users', 'api_tokens'] as const;
+// share_views（分享頁點擊統計）、send_targets / doc_sends（誰能分享給誰、分享紀錄）：量小，重建後統計與紀錄不必歸零
+// 加表要同步改 tools/backup/index.mjs 的 TABLES（tests/config.test.ts 會比對）
+export const TABLES = ['documents', 'document_tags', 'highlights', 'images', 'image_refs', 'users', 'api_tokens', 'share_views', 'send_targets', 'doc_sends'] as const;
 type Table = (typeof TABLES)[number];
 const isTable = (t: string | null): t is Table => !!t && (TABLES as readonly string[]).includes(t);
 

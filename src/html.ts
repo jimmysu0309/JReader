@@ -157,8 +157,7 @@ export function wordCount(text: string): number {
 
 // 內文的相對網址以原文網址補成絕對網址（2026-12-02：
 // 存進來的 HTML 有 `/car-review/…` 這種根相對連結，閱讀頁在 JReader 的主網域底下，瀏覽器照目前網址解析就指到 JReader
-// 自己）。storeHtml 存檔前一律跑一次（新存、replace、匯入、伺服器抓網頁、網頁編輯、版本還原都經它）；既有文章由
-// POST /api/v1/links/fix-all 排 fix-links 工作補（fixDocLinks）。
+// 自己）。storeHtml 存檔前一律跑一次（新存、replace、匯入、伺服器抓網頁、網頁編輯、版本還原都經它）。
 //   - 只認 http(s) 原文網址；`#錨點` 不動（文內跳轉）；已是絕對網址（含 mailto: / data:）new URL 後不變、不改
 //   - `/img/<32 碼 hex>.<副檔名>` 不動：那是搬到 R2 的圖（src/images.ts），API 輸出時才補成 JReader 自己的網址。
 //     只認這個檔名形狀——原站自己的 `/img/photo.jpg` 照樣要補成原站網址

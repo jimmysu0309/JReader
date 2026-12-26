@@ -107,9 +107,12 @@ export function shareSlugOf(url: URL, env: Env): string | null {
 
 // POST /api/v1/documents/:id/share：產生分享連結；已分享就回既有的（同一篇只有一個網址）
 export async function shareDocument(req: Request, env: Env, id: string): Promise<Response> {
-  const row = await env.DB.prepare('SELECT share_slug, deleted_at FROM documents WHERE id = ? AND user_id = ?').bind(id, uid(env)).first<{ share_slug: string | null; deleted_at: string | null }>();
+  const row = await env.DB.prepare('SELECT share_slug, deleted_at, status FROM documents WHERE id = ? AND user_id = ?').bind(id, uid(env))
+    .first<{ share_slug: string | null; deleted_at: string | null; status: string }>();
   if (!row) return json({ error: 'NOT_FOUND' }, 404);
   if (row.deleted_at) return json({ error: 'IN_TRASH' }, 409);
+  // 內容還沒抓好（或抓失敗）：分享出去是空白頁，先擋（同「分享給帳號」的 NOT_READY）。已經分享的照舊回既有網址
+  if (!row.share_slug && row.status !== 'ready') return json({ error: 'NOT_READY' }, 409);
   const base = shareBase(env, new URL(req.url).origin);
   if (row.share_slug) return json({ id, slug: row.share_slug, url: `${base}/${row.share_slug}`, created: false });
   for (let i = 0; i < 5; i++) {
@@ -194,7 +197,9 @@ function notFound(): Response {
 // GET 分享頁
 // ctx：有就用 waitUntil 背景記統計（不拖慢頁面）；沒有（測試）就直接等它寫完
 export async function renderSharePage(req: Request, env: Env, slug: string, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
-  const row = await env.DB.prepare('SELECT * FROM documents WHERE share_slug = ? AND deleted_at IS NULL').bind(slug).first<DocRow>();
+  // 帳號停用＝他的分享頁一起失效（網址留著，重新啟用就恢復）
+  const row = await env.DB.prepare(`SELECT d.* FROM documents d JOIN users u ON u.id = d.user_id
+    WHERE d.share_slug = ? AND d.deleted_at IS NULL AND u.disabled_at IS NULL`).bind(slug).first<DocRow>();
   if (!row) return notFound();
   const ownerId = (row as DocRow & { user_id?: string }).user_id ?? null;   // SELECT * 有這欄（0010_users）
   // 主人記號：驗過（且是這篇的帳號）就存 cookie；不論對錯都轉回不帶記號的網址、這一下不記統計

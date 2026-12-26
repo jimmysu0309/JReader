@@ -136,8 +136,6 @@ describe('用 cookie 呼叫 API 的 CSRF 防護', () => {
     expect((await api('/api/v1/backup/rows', { method: 'POST', token: null, headers: h, json: { table: 'documents', rows: [] } })).status).toBe(401);
     expect((await api('/api/v1/import', { method: 'POST', token: null, headers: h, json: { documents: [] } })).status).toBe(401);
     expect((await api('/api/v1/images/mirror-all', { method: 'POST', token: null, headers: h })).status).toBe(401);
-    expect((await api('/api/v1/links/fix-all', { method: 'POST', token: null, headers: h })).status).toBe(401);
-    expect((await api('/api/v1/images/fill-lead-all', { method: 'POST', token: null, headers: h })).status).toBe(401);
     expect((await api('/api/v1/backup/status')).status).toBe(200);
   });
 });

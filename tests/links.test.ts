@@ -1,13 +1,11 @@
 // 內文相對網址補成原文網址（存進來的 HTML 有根相對連結時，閱讀頁會把它解析成 JReader 自己的網域，導致無法打開）
 // 驗：absolutizeLinks（根相對 / 文件相對 / srcset 補、#錨點 / 絕對 / mailto / 搬好的 /img/ 不動、&amp; 保留、原文網址不是 http(s) 不動）；
-//     存檔（/api/v1/save、網頁編輯 PUT content）存進 R2 就是絕對網址；既有文章 fixDocLinks 改 R2、不動 updated_at、重跑不再改、
-//     fix-all 分批排工作
-// 不驗：搬圖工作同時改同一篇時 etag 不符不寫（R2 onlyIf，測試難以插在讀寫之間）；Queue 實際跑 fix-links（測試環境不跑 consumer，直接呼叫 fixDocLinks）；正式環境既有文章（tools/fix-links.mjs 跑完以 API 掃一次確認）
+//     存檔（/api/v1/save、網頁編輯 PUT content）存進 R2 就是絕對網址
+// 不驗：搬圖工作改同一篇時的互動；真實網站各種寫法的涵蓋率
 
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { absolutizeLinks } from '../src/html';
-import { fixDocLinks } from '../src/store';
 import { api, saveDoc } from './helpers';
 
 const SRC = 'https://www.example.org/car-review/mercedes-benz/slk-2011-2016';
@@ -52,24 +50,5 @@ describe('存檔就補', () => {
     const res = await api(`/api/v1/documents/${id}/content`, { method: 'PUT', json: { html: '<p><a href="/edit/link">y</a></p>' } });
     expect(res.status).toBeLessThan(300);
     expect(await r2(id)).toContain('href="https://www.example.org/edit/link"');
-  });
-});
-
-describe('既有文章：fixDocLinks', () => {
-  it('改 R2、不動 updated_at；重跑不再改', async () => {
-    const { id } = await saveDoc({ url: SRC + '?t=' + crypto.randomUUID(), html: '<p>x</p>' });
-    const row = await env.DB.prepare('SELECT html_key, updated_at FROM documents WHERE id = ?').bind(id).first<{ html_key: string; updated_at: string }>();
-    await env.BUCKET.put(row!.html_key, REL); // 模擬修法上線前存的舊內容
-    expect((await fixDocLinks(env, id)).changed).toBe(4);
-    expect(await r2(id)).toContain('href="https://www.example.org/users/hilton"');
-    const after = await env.DB.prepare('SELECT updated_at FROM documents WHERE id = ?').bind(id).first<{ updated_at: string }>();
-    expect(after!.updated_at).toBe(row!.updated_at);
-    expect((await fixDocLinks(env, id)).changed).toBe(0);
-    expect((await fixDocLinks(env, 'nope')).changed).toBe(0);
-  });
-  it('fix-all 分批排工作', async () => {
-    const r = await (await api('/api/v1/links/fix-all?limit=1', { method: 'POST' })).json<{ queued: number; next: string | null }>();
-    expect(r.queued).toBe(1);
-    expect(r.next).toBeTruthy();
   });
 });

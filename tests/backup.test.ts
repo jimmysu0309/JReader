@@ -1,6 +1,6 @@
 // 備份與還原端點（/api/v1/backup/*，tools/backup 用）
 // 驗：要認證；status 筆數；rows 依 rowid 分頁讀出全部欄位、不認得的表 400；寫回（只寫目標表有的欄位、上限）；
-//     blobs 列出 / 下載 / 上傳（Content-Type 保留）；整套往返：讀出 → 清空 → 寫回 → reindex → 列表、
+//     blobs 列出 / 下載 / 上傳（Content-Type 保留）；分享統計與分享紀錄的表讀得出、寫得回；整套往返：讀出 → 清空 → 寫回 → reindex → 列表、
 //     搜尋、重點、標籤、筆記、垃圾桶狀態都回來
 // 不驗：tools/backup 腳本本身（本機兩個 wrangler dev 之間實跑）、大量資料的時間與 Worker CPU 上限
 
@@ -92,5 +92,20 @@ describe('備份端點', () => {
     expect(s.results.map((x) => x.id)).toContain(a.id);
     const ex = await getJson<{ results: { user_book_id?: unknown; highlights: { text: string }[] }[] }>('/api/v2/export/');
     expect(ex.results.flatMap((r) => r.highlights.map((h) => h.text))).toContain('鴨嘴獸');
+  });
+
+  it('分享統計、分享對象、分享紀錄也在備份的表裡：讀得出、寫得回', async () => {
+    await env.DB.prepare("INSERT INTO share_views (doc_id, slug, at, day, visitor, bot) VALUES ('bk-doc', 'bkslug000001', '2026-12-01T00:00:00Z', '2026-12-01', 'v1', 0)").run();
+    const views = await getJson<RowsBody>('/api/v1/backup/rows?table=share_views');
+    expect(views.rows.some((r) => r.doc_id === 'bk-doc' && r.slug === 'bkslug000001')).toBe(true);
+    const post = (table: string, rows: unknown[]) => api('/api/v1/backup/rows', { method: 'POST', json: { table, rows } });
+    expect((await post('send_targets', [{ from_user: 'bk-a', to_user: 'bk-b', created_at: '2026-12-01T00:00:00Z' }])).status).toBe(200);
+    expect((await post('doc_sends', [{ id: 'bk-send', doc_id: 'bk-doc', from_user: 'bk-a', to_user: 'bk-b', to_doc_id: 'bk-doc2', note: null, with_highlights: 0, created_at: '2026-12-01T00:00:00Z' }])).status).toBe(200);
+    expect((await getJson<RowsBody>('/api/v1/backup/rows?table=doc_sends')).rows.some((r) => r.id === 'bk-send')).toBe(true);
+    expect((await getJson<RowsBody>('/api/v1/backup/rows?table=send_targets')).rows.some((r) => r.from_user === 'bk-a')).toBe(true);
+    const status = await getJson<{ tables: Record<string, number> }>('/api/v1/backup/status');
+    expect(status.tables).toHaveProperty('share_views');
+    expect(status.tables).toHaveProperty('doc_sends');
+    await env.DB.batch([env.DB.prepare("DELETE FROM share_views WHERE doc_id = 'bk-doc'"), env.DB.prepare("DELETE FROM doc_sends WHERE id = 'bk-send'"), env.DB.prepare("DELETE FROM send_targets WHERE from_user = 'bk-a'")]);
   });
 });
