@@ -491,7 +491,7 @@
   // 不受多欄翻頁版面的「離視窗很遠 → 延遲載入」WebKit 最佳化影響，會立即抓取；
   // 抓進 HTTP 快取後，翻頁到後面欄位時 in-DOM 的 <img> 即時從快取命中顯示。
   // 修法根因：Chromium 翻頁模式 10/10 圖正常，iOS WebKit 對遠欄圖延遲載入（probe
-  // tools/paged-img-probe.js 實證 Chromium 不重現），故 WebKit 軌專屬問題。
+  // 當時的 probe 實證 Chromium 不重現；腳本已於 v3.28.9 刪除），故 WebKit 軌專屬問題。
   // v3.4.7：App 離線預載存下的內文圖（reader-offline.js）換成本機 blob 網址。對照 key 由
   // RC.pickImageUrl 決定（與預載同一套）；換了的圖拿掉 srcset / sizes、同一個 <picture> 的 <source>
   // 也拿掉，瀏覽器才不會再去抓遠端。回換掉的張數

@@ -1608,16 +1608,33 @@
   function applySitePosIf(v) { if (SITE_FAB) applySitePos(v); }
   // v3.13.2：J 大小與位置每台裝置各自記（本機設定 deviceSettings）。大小沒存過本機值時退回 sync 的
   // floatingIconSize（升級前的共用值）；位置只存在本機設定。拖移中不搬動
+  // v3.28.9（review 2026-12-26 R7b-09，Jimmy 2026-12-26 裁定修）：把 J 拖到別的高度的使用者，每次載入都看到
+  // 它先出現在最下方、本機設定讀回來才跳到存的位置。J 的位置只存在本機設定、比 sync 晚讀到——
+  // 位置定好之前先不畫（visibility，不動 display：啟用與否照舊由 applyEnabled 管），讀回來或
+  // DEVICE_READ_WAIT_MS 到了就畫，兩者先到的為準
+  const DEVICE_READ_WAIT_MS = 300;
+  let posPending = false;
+  function revealAfterDevicePos() {
+    if (!posPending) return;
+    posPending = false;
+    host.style.removeProperty('visibility');
+  }
+  function holdUntilDevicePos() {
+    if (!SITE_FAB || !(PROFILES && PROFILES.readDevice)) return;
+    posPending = true;
+    host.style.setProperty('visibility', 'hidden');
+    setTimeout(revealAfterDevicePos, DEVICE_READ_WAIT_MS);
+  }
   function refreshDeviceUi() {
     const readDev = PROFILES && PROFILES.readDevice ? PROFILES.readDevice() : Promise.resolve(undefined);
-    Promise.all([
+    return Promise.all([
       Promise.resolve(browser.storage.sync.get(['floatingIconSize'])).catch(() => ({})),
       readDev
     ]).then(([s, raw]) => {
       const d = PROFILES && PROFILES.sanitizeDevice ? PROFILES.sanitizeDevice(raw) : {};
       applySize(d.floatingIconSize || (s && s.floatingIconSize));
       if (!(press && press.moved)) applySitePosIf(d.floatingIconY);
-    }).catch(() => {});
+    }).catch(() => {}).then(revealAfterDevicePos);
   }
   // v1.7.43 T9：fallback 語意必須與正典 resolveFloatingIconEnabled 一致——
   // 「未設過（非 boolean）一律預設開」（v0.8.158）。舊 fallback `v === true`
@@ -1628,6 +1645,7 @@
   // v0.8.164：browser.storage.sync.get 原生 Promise（reject → 全套 undefined fallback，
   // 與舊 lastError 分支同語意）。
   const applyDefaults = () => {
+    revealAfterDevicePos();
     applySize(undefined); applyOpacity(undefined); applyPos(undefined); applySitePosIf(undefined); applyEnabled(RESOLVE(undefined));
     applyStorageService(undefined); applyJreaderUrl(undefined);
     applyProfiles(undefined); applyActiveProfile(undefined);
@@ -1635,6 +1653,7 @@
   };
   // v1.9.14：本機套用狀態另讀 storage.local（readLocalState 永不 reject）
   if (PROFILES) PROFILES.readLocalState().then(applyProfileState);
+  holdUntilDevicePos();
   try {
     browser.storage.sync.get(['floatingIcon', 'floatingIconOpacity', 'floatingIconPos', 'floatingIconY', 'floatingIconSize', 'storageService', 'jreaderUrl', 'profiles', 'activeProfile', 'mouseRevealButtons']).then((s) => {
       if (!s) { applyDefaults(); return; }
