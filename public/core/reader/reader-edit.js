@@ -665,6 +665,9 @@
     // 個別取代：只換目前那一筆，然後跳到下一筆
     function replaceCurrent() {
       if (!finder || !editing || busy || !findInput) return false;
+      // v3.28.8（review 2026-12-26 R9-07）：打字後的命中清單是延後 150ms 重算的；還沒重算就按取代，
+      // 用的是舊的命中位置。先同步重算一次
+      if (findTimer) { win.clearTimeout(findTimer); findTimer = null; recomputeFind(); }
       const r = finder.replaceCurrent(findInput.value, replaceInput ? replaceInput.value : '');
       if (!r) return false;
       if (r.changed) { pushUndo('replace', [{ el: r.root, html: r.html }]); markFloor(); } // 取代成一樣的字不留空的復原步驟
@@ -818,6 +821,7 @@
     function unmakeEditable(el) {
       el.removeAttribute('contenteditable');
       el.removeAttribute('spellcheck');
+      el.removeAttribute('aria-busy');
       el.removeAttribute(BLOCK_ATTR);
     }
 
@@ -917,6 +921,28 @@
       return true;
     }
 
+    // 存檔請求送出期間：所有可編輯區塊暫時設成不可編輯。回被鎖的元素與原本的屬性值，失敗時 unlockBlocks 還原
+    function lockBlocks() {
+      const out = [];
+      for (const el of findRoots()) {
+        const was = el.getAttribute('contenteditable');
+        if (was == null || was === 'false') continue;
+        out.push({ el, was });
+        el.setAttribute('contenteditable', 'false');
+        el.setAttribute('aria-busy', 'true');
+      }
+      const act = doc.activeElement;
+      if (act && typeof act.blur === 'function' && out.some((x) => x.el === act)) { try { act.blur(); } catch (_) { /* */ } }
+      return out;
+    }
+    function unlockBlocks(list) {
+      for (const x of list || []) {
+        if (x.el.isConnected === false) continue;
+        x.el.setAttribute('contenteditable', x.was);
+        x.el.removeAttribute('aria-busy');
+      }
+    }
+
     // 收掉編輯模式（不還原文字；呼叫端決定要不要重新整理）。opts.leaving＝接著要重新整理或離開這頁：翻頁不必
     // 當場切回（重新整理後照設定回到翻頁；當場切回會多一次整頁重排）
     function stop(opts) {
@@ -1003,10 +1029,14 @@
       busy = true;
       if (saveBtn) saveBtn.textContent = _t('儲存中');
       updateBar();
+      // v3.28.3（review 2026-12-26 R9-02）：送出期間鎖住編輯區——要送的內容在上面已經算好，這段時間再打的字
+      // 不在裡面，存檔成功後重新整理就不見了（iOS 逾時 90 秒，網路慢時這段很長）。失敗時還原成可編輯
+      const locked = lockBlocks();
       let r;
       try { r = await PC.updateJReaderContent(payload); } catch (_) { r = null; }
       busy = false;
       if (!r || !r.ok) {
+        unlockBlocks(locked);
         if (saveBtn) saveBtn.textContent = _t('儲存');
         updateBar();
         // 留在編輯模式：使用者可以先把改的字複製起來，再取消編輯、重新抓取
@@ -1074,8 +1104,10 @@
       const it = String(e.inputType || '');
       if (it === 'insertParagraph' || it === 'insertLineBreak') { e.preventDefault(); insertAtSelection('\n'); return; }
       if (it.indexOf('format') === 0 || it === 'insertFromDrop') { e.preventDefault(); return; }
-      // v3.18.0：beforeinput 在 DOM 改動之前——這個區塊這一輪第一次被改時記下原樣（復原用）
-      snapshotTyping(hostOf(e.target));
+      // v3.18.0：beforeinput 在 DOM 改動之前——這個區塊這一輪第一次被改時記下原樣（復原用）。
+      // v3.28.8（review 2026-12-26 R9-04）：瀏覽器自己的復原／重做不記——那一筆會把「打完字、還沒退回」
+      // 的內容推進我們的堆疊，之後按工具列「復原」反而變成重做
+      if (it.indexOf('history') !== 0) snapshotTyping(hostOf(e.target));
       if (linkRepair) linkRepair.onBeforeInput(e);
     }, true);
     doc.addEventListener('paste', (e) => {

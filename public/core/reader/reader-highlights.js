@@ -1040,7 +1040,7 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
     // 建立 / 刪除收尾（成功、失敗都要呼叫；成功時放在 cache 記完 local op 之後，
     // 對帳才不會把剛畫的那筆拆掉）
     function flushPendingReconcile() {
-      if (!pendingReconcile || busy || !cache) return;
+      if (!pendingReconcile || busy || !cache || editingArticle()) return;
       pendingReconcile = false;
       reconcileHighlights(bodyEl, currentHighlights());
     }
@@ -1247,7 +1247,11 @@ html[${READONLY_ATTR}] mark[${HL_ATTR}] { cursor: inherit; }`;
       next.local = Object.assign({}, cache && cache.local);
       next = applyLocalOps(next, now());
       cache = next;
-      if (!busy) reconcileHighlights(bodyEl, currentHighlights());
+      // v3.28.3（review 2026-12-26 R9-03）：編輯文章中不對帳——在可編輯區塊裡包／拆 <mark> 會拆開游標所在的
+      // 文字節點（游標跑掉、輸入法組字被打斷），多出來的 <mark> 還會讓編輯工具列誤判成「打過字」。
+      // 存檔與取消編輯都會重新整理頁面，延後的這次不必補跑
+      if (editingArticle()) pendingReconcile = true;
+      else if (!busy) reconcileHighlights(bodyEl, currentHighlights());
       else pendingReconcile = true;
       await persist();
       return { ok: true, full };

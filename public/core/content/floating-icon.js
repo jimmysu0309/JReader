@@ -756,7 +756,11 @@
         return browser.storage.local.set(state).then(() => {
           if (NS.toast) NS.toast.show(_t('設定檔：{name}', { name: p.name }), { kind: 'info' });
         });
-      }).catch(() => {});
+      }).catch(() => {
+        // v3.28.8（review 2026-12-26 R7b-12）：寫不進去（iOS Safari 的 storage.local 偶發失敗）要講，
+        // 原本選單收起、畫面沒變、也沒有訊息
+        if (NS.toast) NS.toast.show(_t('設定檔套用失敗，請再試一次'), { kind: 'error' });
+      });
     } catch (_e) {}
   }
 
@@ -1053,7 +1057,12 @@
     // v3.5.0：齒輪是 JRead 閱讀頁的選單入口，不受一般網站懸浮按鈕的開關影響
     if (GEAR) enabled = true;
     if (lastEnabled === false && enabled === true) {
-      if (SITE_FAB) { applySitePos(null); persistSitePos(); }   // v3.13.2：J 回最下方
+      // v3.28.2（review 2026-12-26 R7b-08，Jimmy 裁定）：J 的位置是每台裝置各自記，「關了再開就回預設位置」
+      // 也只該影響動手開關的那一台。floatingIcon 是同步設定，原本在這裡重設＝別台裝置收到同步的
+      // false → true 也把自己存的位置洗回最下方（而且每個開著的分頁各寫一次）。重設改由發起開關的
+      // 那一端寫（設定頁：options.js 打開時寫 floatingIconY: null），這裡只負責顯示；本機設定變了
+      // 會經 deviceChanged → refreshDeviceUi 把位置貼回去
+      if (SITE_FAB) { /* 不在這裡重設，見上 */ }
       else {
         applyPos(null);     // sanitizePos(null) → 預設左下角
         persistPos();
@@ -1287,6 +1296,7 @@
 
   // ─── 長按選單 ───────────────────────────────────────────────────────────
   let menuOpen = false;
+  let menuKeyHandler = null;
   let outsideHandler = null;
 
   function buildMenu() {
@@ -1428,6 +1438,18 @@
     };
     document.addEventListener('pointerdown', outsideHandler, true);
     window.addEventListener('scroll', closeMenu, { passive: true, capture: true });
+    // v3.28.6（review 2026-12-26 R7b-01）：選單開著時 Esc 只收選單。原本選單沒有任何鍵盤處理，
+    // 閱讀模式的 onEscKey 也不知道選單開著——JReader 文章頁點齒輪開選單再按 Esc 會直接退回列表，
+    // 一般網站則是閱讀模式退出、選單還留在畫面上。onEscKey 那邊問 isMenuOpen() 讓位（它註冊得早、
+    // 同在 window capture 會先跑），這支負責收選單並吃掉按鍵
+    menuKeyHandler = (ev) => {
+      if (ev.key !== 'Escape' && ev.code !== 'Escape') return;
+      if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMenu();
+    };
+    window.addEventListener('keydown', menuKeyHandler, true);
   }
 
   function closeMenu() {
@@ -1443,6 +1465,10 @@
       outsideHandler = null;
     }
     window.removeEventListener('scroll', closeMenu, true);
+    if (menuKeyHandler) {
+      window.removeEventListener('keydown', menuKeyHandler, true);
+      menuKeyHandler = null;
+    }
   }
 
   // ─── 短按：切換閱讀模式 ──────────────────────────────────────────────────
@@ -1451,9 +1477,12 @@
   // 右滑、選單裡也有「回到文章列表」。menuWasOpen＝按下前選單已開著 → 這次短按只是收起
   // （pointerdown 已先 closeMenu），不再重開。Safari 擴充與網頁版維持短按切換閱讀模式
   function handleShortPress(menuWasOpen) {
+    // v3.28.8（review 2026-12-26 R7b-11）：選單開著時的短按一律只收起（pointerdown 已先 closeMenu）。
+    // 原本只有齒輪／App 這樣；一般網站的 J 會收起選單又同時切換閱讀模式
+    if (menuWasOpen) return;
     // v3.5.0：齒輪（JRead 閱讀頁）一律點一下開選單、再點收起
     if (isAppRuntime() || GEAR) {
-      if (!menuWasOpen) openMenu();
+      openMenu();
       return;
     }
     if (typeof NS.dispatchLocalCommand === 'function') {
@@ -1470,6 +1499,15 @@
   function clearPressTimer() {
     if (press && press.timer) { clearTimeout(press.timer); press.timer = null; }
   }
+
+  // v3.28.8（review 2026-12-26 R7b-07）：鍵盤操作。按鈕可以用 Tab 聚焦，但只接指標事件——Enter／空白鍵
+  // 產生的 click 沒有人接。e.detail === 0＝不是指標點出來的 click（指標那條走下面的 pointerup）
+  btn.addEventListener('click', (e) => {
+    if (e.detail !== 0) return;
+    const was = menuOpen;
+    closeMenu();
+    handleShortPress(was);
+  });
 
   btn.addEventListener('pointerdown', (e) => {
     if (e.button != null && e.button !== 0) return;  // 只認主鍵

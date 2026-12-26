@@ -69,6 +69,15 @@ function closePanel() {
   try { window.parent.postMessage({ type: 'jread-close-panel' }, '*'); } catch (_e) {}
 }
 if (IS_PANEL) {
+  // v3.28.6（review 2026-12-26 R7b-02）：浮層模式自己接 Esc。浮層是擴充來源的 iframe，點過裡面任何
+  // 控制項之後焦點在 iframe 內，按鍵不會傳到外層頁面（外層那支 Esc 處理收不到）——剛打開時 Esc 有效、
+  // 點過之後無效。設定檔命名輸入框自己處理 Esc 並 stopPropagation，不會走到這裡
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.repeat) return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    closePanel();
+  });
   document.body.classList.add('panel-mode');
   const postPanelSize = () => {
     try {
@@ -178,23 +187,26 @@ if ((IS_PANEL || IS_FRAMED) && !IS_APP) {
 
 // ---- 設定範圍常數（對齊 SPEC 預設值）----------------------------------
 // fontSize 特殊值 0 = "Auto / 原站字級"（styler 不注入任何 font-size override）
-const FONT_SIZE = { min: 12, max: 32, step: 1, default: 17, auto: 0 };
+// v3.28.4（review 2026-12-26 R10-02）：min / max 讀 settings-defaults.js 的 SETTING_RANGES（匯入設定與設定橋
+// 也用同一張），不在這裡另寫一份
+const RANGES = window.__JReadSettingRanges;
+const FONT_SIZE = { min: RANGES.fontSize.min, max: RANGES.fontSize.max, step: 1, default: 17, auto: 0 };
 // v0.8.158：標題字級（h1）從 options 移來。0 = Auto（保留原站標題大小）；stepper
 // 範圍 [16, 96] step 2、default 32；styler clamp [8, 200] 為最終防線。
-const TITLE_FONT_SIZE = { min: 16, max: 96, step: 2, default: 32, auto: 0 };
+const TITLE_FONT_SIZE = { min: RANGES.titleFontSize.min, max: RANGES.titleFontSize.max, step: 2, default: 32, auto: 0 };
 // v0.7.237：上限 1200 → 1600。寬視窗（iPad 橫向 / 桌面寬螢幕）下版心可調更
 // 寬；styler 端 clamp [300, 2000] 仍是最終防線（1600 < 2000 安全）。窄視窗
 // （手機）下 card 受 viewport clamp，上限拉高不影響——viewport < contentWidth
 // 時 max-width cap 無效、實際寬 = viewport（這是「手機調版心無感」的本質）。
-const CONTENT_WIDTH = { min: 480, max: 1600, step: 40, default: 720 };
+const CONTENT_WIDTH = { min: RANGES.contentWidth.min, max: RANGES.contentWidth.max, step: 40, default: 720 };
 // 行距：unitless ratio，clamp 對齊 styler [1.0, 3.0]；auto = 0 sentinel（不注入
 // line-height，保留原站行距）。step 0.1 配合人眼舒適區間細調。
-const LINE_HEIGHT = { min: 1.0, max: 3.0, step: 0.1, default: 1.5, auto: 0 };
+const LINE_HEIGHT = { min: RANGES.lineHeight.min, max: RANGES.lineHeight.max, step: 0.1, default: 1.5, auto: 0 };
 // 段落間距：em 為單位，clamp [0, 3.0]；auto = -1 sentinel（不注入 p/ul/ol/
 // blockquote margin-bottom 規則，保留原站 typography）。0 是合法值（段落貼緊）
 // 所以不能拿來當 sentinel，改用 -1。step 0.25 給「半段、一段、兩段」這類常見
 // 間距選擇。
-const PARAGRAPH_SPACING = { min: 0, max: 3.0, step: 0.25, default: 1.0, auto: -1 };
+const PARAGRAPH_SPACING = { min: RANGES.paragraphSpacing.min, max: RANGES.paragraphSpacing.max, step: 0.25, default: 1.0, auto: -1 };
 
 // 浮點誤差校正：1.7 + 0.1 = 1.7999999999999998；統一 round 到 2 位小數後再
 // 用 String() 印出（會自動省略尾端 0，例如 1 而不是 1.00）。
@@ -325,10 +337,11 @@ function render(settings) {
   for (const btn of fontWeightBtns) {
     btn.classList.toggle('active', String(settings.fontWeight) === btn.dataset.weight);
   }
-  // 左右對齊 segmented（未知值 / 舊資料無此 key → 顯示預設「中文」，不寫回）
+  // 左右對齊 segmented（未知值 / 舊資料無此 key → 顯示預設值，不寫回）。v3.28.4（review 2026-12-26 R6b-04）：
+  // 原本寫死回退 'cjk'，v2.5.45 預設改成 'off' 時沒跟到——styler 實際套用的是預設值，按鈕卻亮「中文」
   {
     const modes = window.__JReadTextJustifyModes || ['off', 'cjk', 'all'];
-    const tj = modes.indexOf(settings.textJustify) >= 0 ? settings.textJustify : 'cjk';
+    const tj = modes.indexOf(settings.textJustify) >= 0 ? settings.textJustify : DEFAULT_SETTINGS.textJustify;
     for (const btn of textJustifyBtns) {
       btn.classList.toggle('active', btn.dataset.justify === tj);
     }
@@ -920,6 +933,29 @@ if (PROFILES && profileSelect && profileSaveBtn && profileDeleteBtn && profileNa
       if (area === 'sync' && 'profiles' in changes && !('profiles' in pendingPatch)) {
         current.profiles = PROFILES.sanitize(changes.profiles.newValue);
         touched = true;
+      }
+      // v3.28.8（review 2026-12-26 R10-04）：其他版面欄位（主題、翻頁、寬度、行距…）被別處改了也要跟上。
+      // 原本只同步設定檔清單：選單開著時用快速鍵切翻頁、或另一台同步進來新主題，選單上的勾選與
+      // 「（已修改）」判定停在舊值，之後按「儲存／更新設定檔」會把手上的舊值存進設定檔。
+      // 自己還沒送出的欄位（pendingPatch）以本地為準；這台有本機設定蓋著的欄位（字級）只更新共用值
+      if (area === 'sync' && settingsReady) {
+        const patch = {};
+        for (const k of Object.keys(changes)) {
+          if (k === 'profiles' || k in pendingPatch || !(k in syncDeviceBase)) continue;
+          const nv = changes[k].newValue;
+          patch[k] = nv === undefined ? DEFAULT_SETTINGS[k] : nv;
+        }
+        const keys = Object.keys(patch);
+        if (keys.length) {
+          const snap = PROFILES.snapshot({ ...syncDeviceBase, ...patch });
+          for (const k of keys) {
+            const overridden = PROFILES.DEVICE_KEYS.indexOf(k) !== -1 && flatLayout[k] !== syncDeviceBase[k];
+            if (snap[k] === syncDeviceBase[k] && (overridden || flatLayout[k] === snap[k])) continue;
+            syncDeviceBase[k] = snap[k];
+            if (!overridden) flatLayout[k] = snap[k];
+            touched = true;
+          }
+        }
       }
       if (area === 'local' && PROFILES.STATE_KEY in changes && pendingLocal === undefined) {
         const raw = changes[PROFILES.STATE_KEY].newValue;

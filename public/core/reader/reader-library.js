@@ -68,11 +68,12 @@
     terms = (Array.isArray(terms) ? terms : []).map((t) => String(t).toLowerCase()).filter(Boolean)
       .sort((a, b) => b.length - a.length);
     if (!terms.length) { frag.appendChild(document.createTextNode(src)); return frag; }
-    const lower = src.toLowerCase();
+    // v3.28.8（review 2026-12-26 R8-08）：逐位置切原字串再轉小寫比。原本在整串 toLowerCase() 的結果上
+    // 找位置、回頭用同一個索引切原字串——'İ'.toLowerCase() 長度是 2，之後的索引全部偏一格
     let i = 0;
     let plainFrom = 0;
     while (i < src.length) {
-      const hit = terms.find((t) => lower.startsWith(t, i));
+      const hit = terms.find((t) => src.slice(i, i + t.length).toLowerCase() === t);
       if (!hit) { i++; continue; }
       if (i > plainFrom) frag.appendChild(document.createTextNode(src.slice(plainFrom, i)));
       const b = document.createElement('b');

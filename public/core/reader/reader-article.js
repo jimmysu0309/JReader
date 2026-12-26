@@ -1143,7 +1143,9 @@
       const ownP = typeof RC.readOwnWrites === 'function' ? RC.readOwnWrites(storage) : Promise.resolve({});
       return Promise.all([store.get(account, id), RC.findFeedDoc(storage, account, id), ownP]).then(([entry, feedDoc, ownWrites]) => {
         const has = !!(entry && entry.doc && entry.doc.html_content);
-        const usable = has && !RC.isStale(entry, feedDoc, ownWrites && ownWrites[id]);
+        // R9-06：上一次重新抓取刪不掉這篇的快取 → 這次當成過期（走網路；抓不到時仍可拿它頂上）
+        const skip = takeSkipCache(id, d.session);
+        const usable = has && !skip && !RC.isStale(entry, feedDoc, ownWrites && ownWrites[id]);
         // v3.4.5：過期的快取另外帶回（staleEntry）——網路抓不到時（離線）拿它頂上，總比錯誤訊息好
         return { store, account, entry: usable ? entry : null, staleEntry: has && !usable ? entry : null, feedDoc: feedDoc || null, ownWrites: ownWrites || {} };
       });
@@ -1194,7 +1196,18 @@
     // 在筆記裡打 e 會被當成封存鍵吃掉、還真的去封存（Jimmy 2026-11-24 實測打字後跳回清單）
     // v3.10.0：編輯文章（E 鍵；同樣要比 keyguard 早註冊——編輯中的 Esc / ⌘S 要先收到）。文章資訊面板的
     // 「編輯文章」「重新抓取文章」按鈕接這裡
-    const refetch = () => refetchArticle(docData, ctx);
+    // v3.28.3（review 2026-12-26 R9-01）：會重新整理頁面的路都經過這裡，編輯文章中一律不重新整理（還沒儲存的
+    // 修改會直接不見，iOS 沒有 beforeunload 對話框兜底）。各按鈕自己也擋（reader-info blockedByEditing），
+    // 這裡是最後一道：新加的入口忘了擋也不會掉資料。編輯存檔成功那條路先 stop() 才呼叫，不受影響
+    const refetch = () => {
+      const ED = global.__JReadReaderEdit;
+      const attr = (ED && ED.EDITING_ATTR) || 'data-jread-editing';
+      if (doc && doc.documentElement && doc.documentElement.hasAttribute(attr)) {
+        if (NS && NS.toast && typeof NS.toast.show === 'function') NS.toast.show(_t('請先儲存或取消編輯'), { kind: 'info', id: 'jr-edit-block' });
+        return Promise.resolve(false);
+      }
+      return refetchArticle(docData, ctx);
+    };
     const editCtl = editable ? attachEdit(docData, container, ctx, refetch) : null;
     // v2.5.0：閱讀位置寫回 Readwise。「上次送出的值」以這次實際採用的進度為起點
     //（快取命中時 docData 是文章快取、進度可能取自較新的 feed 快取）
@@ -1375,7 +1388,34 @@
         return store.remove(account, id).then((ok) => { store.close(); return ok; });
       })
       .catch(() => false)
-      .then((ok) => { reload(); return !!ok; });
+      .then((ok) => {
+        // v3.28.3（review 2026-12-26 R9-06）：快取刪不掉（IndexedDB 暫時不可用）時留一個「這篇下次載入略過
+        // 快取」的記號，不然重新整理後快取命中、畫出來的是舊稿——剛存的修改看起來像沒存到
+        if (!ok) markSkipCache(id, d.session);
+        reload();
+        return !!ok;
+      });
+  }
+  const SKIP_CACHE_KEY = 'jread-skip-article-cache';
+  function sessionStore(given) {
+    if (given) return given;
+    try { return global.sessionStorage || null; } catch (_) { return null; }
+  }
+  function markSkipCache(id, given) {
+    const ss = sessionStore(given);
+    if (!ss || !id) return;
+    try { ss.setItem(SKIP_CACHE_KEY, String(id)); } catch (_) { /* 私密瀏覽等寫不進去：退回原本行為 */ }
+  }
+  // 讀一次就清掉；回這篇這次載入要不要略過快取
+  function takeSkipCache(id, given) {
+    const ss = sessionStore(given);
+    if (!ss || id == null) return false;
+    try {
+      const v = ss.getItem(SKIP_CACHE_KEY);
+      if (v == null) return false;
+      ss.removeItem(SKIP_CACHE_KEY);
+      return v === String(id);
+    } catch (_) { return false; }
   }
 
   // v3.14.0：編輯文章資訊只改了摘要、而且改完還有字＝標題下的摘要區就地換就好（清掉摘要要拿掉整個區塊，走重新整理）

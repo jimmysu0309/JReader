@@ -539,6 +539,8 @@
     }
     function startMetaEdit() {
       if (!canEditMeta() || metaForm) return false;
+      // R9-01：改完文章資訊儲存會重新整理頁面，編輯文章中先擋（還沒儲存的內文修改會不見）
+      if (blockedByEditing()) return false;
       if (!opened) open();
       metaBase = metaValues(data);
       metaForm = buildMetaForm(metaBase);
@@ -812,9 +814,10 @@
       }
       const type = f.type === 'pdf' ? 'application/pdf' : 'text/plain;charset=utf-8';
       const url = win.URL.createObjectURL(new win.Blob([r.bytes], { type }));
-      let opened = null;
-      try { opened = win.open(url, '_blank'); } catch (_) { opened = null; }
-      if (!opened) {
+      // v3.28.7（R9-08）：原本叫 opened，遮蔽了外層的面板開關狀態（同名）
+      let fileWin = null;
+      try { fileWin = win.open(url, '_blank'); } catch (_) { fileWin = null; }
+      if (!fileWin) {
         const a = doc.createElement('a');
         a.href = url;
         a.download = String(f.name);
@@ -835,7 +838,10 @@
     }
     async function shareAction(kind) {
       if (kind === 'copy') {
-        toast((await copyText(String(data.share_url || ''))) ? _t('已複製分享連結') : _t('複製失敗，請直接選取網址'), (data.share_url ? 'success' : 'error'));
+        // v3.28.8（review 2026-12-26 R9-05）：文字與樣式都看複製結果（原本樣式看「有沒有網址」，
+        // 複製失敗時是綠色成功樣式配「複製失敗」）
+        const copied = await copyText(String(data.share_url || ''));
+        toast(copied ? _t('已複製分享連結') : _t('複製失敗，請直接選取網址'), copied ? 'success' : 'error');
         return null;
       }
       if (kind === 'stop') {
@@ -954,6 +960,7 @@
       b.setAttribute('data-pivot', kind);
       b.title = title;
       b.addEventListener('click', () => {
+        if (blockedByEditing()) return; // v3.28.3（review 2026-12-26 R9-01）：編輯中點作者 / 網域會直接換頁
         const RCM = RC || global.__JReadReaderCache;
         const url = RCM && typeof RCM.subviewUrl === 'function' ? RCM.subviewUrl(kind, value, o.tab) : null;
         if (!url) return;

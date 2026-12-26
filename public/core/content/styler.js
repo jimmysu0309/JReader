@@ -601,6 +601,20 @@
   //     但排除 a（連結色另有顯式規則）與 figcaption（背景文字成對保留）
   // 改 tag 群組時三條鏈自動同步；要改單一鏈的集合請動下方組合、不要繞過群組。
   const TABLE_TAGS = ['table', 'thead', 'tbody', 'tr', 'th', 'td'];
+  // v3.28.5（review 2026-12-26 R4-02）：「含原生播放器的祖先鏈一律 display:block」不可套到的元素。
+  // 那條規則的本意是解開把播放器擠成 0 寬的 flex 外殼，但 `*:has(audio[controls])` 命中所有祖先：
+  //   - 表格元件變 block → 整張表的欄塌成上下堆疊（維基把音檔播放器放進資訊框表格）
+  //   - <li> 變 block → 項目符號或編號消失（試聽清單）
+  //   - 「標記即隱藏」的元素被翻回 block 而顯示出來——那幾條是 `[A] [標記]`（權重 0,2,0），低於這條的
+  //     (0,2,1)。語料庫實證：東森把「聽新聞」播放器放在作者列容器裡，站方作者列沒藏掉。
+  //     這一項不寫進排除清單，改在播放器規則後面補一條權重更高的隱藏規則（PLAYER_CHAIN_HIDDEN_SEL）
+  // :where() 不加權重——排除條件不可讓這條規則的權重變高、壓過其他規則
+  // 寫法注意：排除條件與 :has() 一起包進 :where()（權重 0），外面再接一次同樣的 :has() 把權重補回
+  // 原本的 (0,2,1)。不寫成 `*:where(:not(…)):has(…)`——jsdom（nwsapi）對「:where()/:is() 後面接 :has()」
+  // 會忽略 :has()，整份 jsdom 測試的 computed style 都會被這條規則蓋成 block（真瀏覽器沒有這個問題）
+  const PLAYER_CHAIN_SKIP = TABLE_TAGS.concat(['tfoot', 'caption', 'colgroup', 'col', 'li']).join(', ');
+  const playerChainSel = (m) => `:where(:not(${PLAYER_CHAIN_SKIP}):has(${m}[controls])):has(${m}[controls])`;
+  const PLAYER_CHAIN_HIDDEN_SEL = ['audio', 'video'].map((m) => `[${ARTICLE_ATTR}="1"] :is(${STYLER_HIDDEN_MARK_SEL}):has(${m}[controls])`).join(',\n');
   const CODE_TAGS = ['code', 'pre'];
   const INLINE_SEMANTIC_TAGS = ['mark', 'kbd'];
   const MEDIA_SEMANTIC_TAGS = ['figure', 'figcaption', 'summary', 'blockquote'];
@@ -1028,7 +1042,41 @@
       return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16), a: 1 };
     }
     if (/^transparent$/i.test(s)) return { r: 0, g: 0, b: 0, a: 0 };
-    return null;
+    return resolveWideGamutColor(s);
+  }
+
+  // v3.28.8（review 2026-12-26 R4-04）：oklch／oklab／lab／lch／color(display-p3 …) 交給瀏覽器轉。
+  // Chromium 對這幾種寫法的 computed 值保留原色彩空間、不轉 rgb()（Tailwind v4 的預設色盤就是 oklch），
+  // 原本一律回 null——對比守門把這些文字當成不存在、把這類底色當透明。做法：畫進 1×1 canvas 讀回
+  // sRGB 像素，以字串為鍵快取。解析不了的字串 fillStyle 不會變（先塞一個哨兵色比對）→ 回 null
+  const WIDE_GAMUT_COLOR_RE = /^(?:oklch|oklab|lab|lch|color|hwb|hsla?)\(/i;
+  const wideGamutMemo = new Map();
+  let wideGamutCtx;
+  function resolveWideGamutColor(s) {
+    if (!WIDE_GAMUT_COLOR_RE.test(s)) return null;
+    if (wideGamutMemo.has(s)) return wideGamutMemo.get(s);
+    let out = null;
+    try {
+      if (wideGamutCtx === undefined) {
+        const c = document.createElement('canvas');
+        c.width = c.height = 1;
+        wideGamutCtx = (c.getContext && c.getContext('2d', { willReadFrequently: true })) || null;
+      }
+      const ctx = wideGamutCtx;
+      if (ctx) {
+        ctx.fillStyle = '#010203';
+        ctx.fillStyle = s;
+        if (ctx.fillStyle !== '#010203') {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillRect(0, 0, 1, 1);
+          const d = ctx.getImageData(0, 0, 1, 1).data;
+          out = { r: d[0], g: d[1], b: d[2], a: Math.round((d[3] / 255) * 100) / 100 };
+        }
+      }
+    } catch (_) { wideGamutCtx = null; }
+    if (wideGamutMemo.size > 500) wideGamutMemo.clear();
+    wideGamutMemo.set(s, out);
+    return out;
   }
 
   // fg 疊在 bg 上的 alpha 合成（簡化：bg 視為 opaque 基底）
@@ -2113,13 +2161,16 @@ ${MEDIA_DIRECT_WRAP_SEL} {
    不是使用者可播放介面，不在此列、不誤撐。display 不下在媒體本體上（會把原生
    replaced 元素的控制條高度壓成 0，probe 實證）；只放寬尺寸。退出移除整張
    stylesheet 即還原。 */
-[${ARTICLE_ATTR}="1"] *:has(audio[controls]),
-[${ARTICLE_ATTR}="1"] *:has(video[controls]) {
+[${ARTICLE_ATTR}="1"] ${playerChainSel('audio')},
+[${ARTICLE_ATTR}="1"] ${playerChainSel('video')} {
   display: block !important;
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
   height: auto !important;
+}
+${PLAYER_CHAIN_HIDDEN_SEL} {
+  display: none !important;
 }
 [${ARTICLE_ATTR}="1"] audio[controls],
 [${ARTICLE_ATTR}="1"] video[controls] {
@@ -2588,6 +2639,14 @@ html [${ARTICLE_ATTR}="1"] [${SEL_TOOLBAR_PIN_ATTR}="1"] {
 }
 [${ARTICLE_ATTR}="1"] [${BYLINE_INLINE_ATTR}] a {
   display: inline !important;
+}
+/* v3.28.7（review 2026-12-26 R4-08）：同一個元素既是多作者 item、又被標成要藏的
+   （「By A and B · 5 min read」整句在一個元素裡：先標 BYLINE_INLINE、再標閱讀時間）。
+   上面 doubled attr 的 display:block 是 (0,3,0)，贏過各隱藏標記自己的 (0,2,0)，
+   結果標了要藏卻照樣顯示。這條同為 (0,3,0)、排在後面，藏的贏 */
+${[BYLINE_RT_ATTR, BYLINE_TIME_ATTR, BYLINE_PROGRAM_ATTR, BYLINE_SEP_ATTR, BYLINE_OFF_ATTR, KICKER_ATTR]
+    .map((m) => `[${ARTICLE_ATTR}="1"] [${BYLINE_INLINE_ATTR}][${m}]`).join(',\n')} {
+  display: none !important;
 }
 [${ARTICLE_ATTR}="1"] [${BYLINE_RT_ATTR}] {
   display: none !important;
@@ -3311,7 +3370,10 @@ html [${ARTICLE_ATTR}="1"] blockquote:not([${PLAYER_ATTR}="1"]) {
     // 字級（fontSize=24 設定下 p=24px ✓ 但 font 仍 13px ✗）。font 進 selector 後
     // 強制套使用者字級/字型/行距/字重。`<font>` 在現代主文罕見、且 cleaner 已清
     // 掉 noise font（短/高連結密度），保留的必是內文載體——零誤傷風險。
-    const BODY_TEXT_CORE =
+    // v3.28.7（review 2026-12-26 R4-09）：text-div 那一項獨立出來，字重那條（BODY_WEIGHT_CORE）
+    // 直接在它後面接條件，不再對整串做 endsWith＋切尾（這串尾端多加一項時，切尾會靜靜
+    // 落空、ARIA 表頭的字重豁免消失而沒有任何錯誤）
+    const BODY_TEXT_CORE_HEAD =
       `[${ARTICLE_ATTR}="1"],` +
       `[${ARTICLE_ATTR}="1"] p,` +
       `[${ARTICLE_ATTR}="1"] li,` +
@@ -3321,8 +3383,9 @@ html [${ARTICLE_ATTR}="1"] blockquote:not([${PLAYER_ATTR}="1"]) {
       `[${ARTICLE_ATTR}="1"] td,` +
       `[${ARTICLE_ATTR}="1"] th,` +
       `[${ARTICLE_ATTR}="1"] font,` +
-      `[${ARTICLE_ATTR}="1"] caption,` +
-      `[${ARTICLE_ATTR}="1"] [${TEXT_DIV_ATTR}="1"],`;
+      `[${ARTICLE_ATTR}="1"] caption,`;
+    const BODY_TEXT_DIV_SEL = `[${ARTICLE_ATTR}="1"] [${TEXT_DIV_ATTR}="1"]`;
+    const BODY_TEXT_CORE = BODY_TEXT_CORE_HEAD + BODY_TEXT_DIV_SEL + ',';
     const BODY_TEXT_SEL = BODY_TEXT_CORE + SPAN_TEXT_SEL;
     // v2.5.48：記下來給 findDivCaption 用——被這條套上內文字級的元素，量到的字級是我們的、
     // 不是站方的，不能拿來判斷「站方把它排成小字」
@@ -3346,10 +3409,7 @@ html [${ARTICLE_ATTR}="1"] blockquote:not([${PLAYER_ATTR}="1"]) {
     const ARIA_HEADER_WEIGHT_KEEP = Number(opts.fontWeight) < 600
       ? ':not([role="columnheader"])'
       : '';
-    const TEXT_DIV_SEL_TAIL = `[${TEXT_DIV_ATTR}="1"],`;
-    const BODY_WEIGHT_CORE = BODY_TEXT_CORE.endsWith(TEXT_DIV_SEL_TAIL)
-      ? BODY_TEXT_CORE.slice(0, -1) + ARIA_HEADER_WEIGHT_KEEP + ','
-      : BODY_TEXT_CORE;
+    const BODY_WEIGHT_CORE = BODY_TEXT_CORE_HEAD + BODY_TEXT_DIV_SEL + ARIA_HEADER_WEIGHT_KEEP + ',';
     const BODY_WEIGHT_SEL = BODY_WEIGHT_CORE + SPAN_TEXT_SEL +
       ':not(strong *):not(b *)';
     let userOverrides = '';
@@ -4694,12 +4754,15 @@ html.${HTML_CLASS}.jread-orion body {
 
   // 總長與平均段長 guard：用全文座標切出的片段算平均（歌詞 / 地址 / 標籤列不切）
   function passesPreWrapLengthGuards(full, used) {
-    if (full.trim().length < PREWRAP_MIN_TOTAL) return false;
+    // v3.28.8（review 2026-12-26 R4-06）：總長與平均段長用 CJK 權重（中文字算 2）。原本是 raw 字元數，
+    // 中文貼文每段 30 幾個字（約等於英文 70 字元的資訊量）平均不到 40，整篇不切段、沒有段距
+    const len = (t) => NS.cjkWeightedLen(t);
+    if (len(full.trim()) < PREWRAP_MIN_TOTAL) return false;
     const segs = [];
     let prevEnd = 0;
     for (const g of used) { segs.push(full.slice(prevEnd, g.gStart).trim()); prevEnd = g.gEnd; }
     segs.push(full.slice(prevEnd).trim());
-    const avg = segs.reduce((n, s) => n + s.length, 0) / segs.length;
+    const avg = segs.reduce((n, s) => n + len(s), 0) / segs.length;
     return avg >= PREWRAP_MIN_AVG;
   }
 
@@ -4949,9 +5012,23 @@ html.${HTML_CLASS}.jread-orion body {
       candidates.push({ div, fs, len: (div.textContent || '').trim().length });
     }
     if (!candidates.length) return [];
+    // v3.28.7（review 2026-12-26 R4-07）：祖先被站方用 display:none 藏起來的（收合的留言區、
+    // 隱藏的行動版副本）不參與「主流是幾 px」的計算——上面只看了元素自己。標記資格
+    // 不變（照舊可以被標成 text-div；站方之後攤開時字級才對），只是不讓看不到的字
+    // 決定主流字級。祖先鏈逐層記結果，同一棵隱藏子樹只查一次
+    const chainHiddenMemo = new WeakMap();
+    const inHiddenChain = (el) => {
+      const p = el && el.parentElement;
+      if (!p || p === articleEl || !articleEl.contains(p)) return false;
+      if (chainHiddenMemo.has(p)) return chainHiddenMemo.get(p);
+      const h = NS.isSiteHidden(p, NS.SITE_HIDDEN_SIGNALS.DISPLAY, win) || inHiddenChain(p);
+      chainHiddenMemo.set(p, h);
+      return h;
+    };
     // 主流字級 = 文字量加權最重的字級；同重取較大者（傾向段落、排除 caption）
     const weightByFs = new Map();
     for (const c of candidates) {
+      if (inHiddenChain(c.div)) continue;
       weightByFs.set(c.fs, (weightByFs.get(c.fs) || 0) + c.len);
     }
     // v2.5.39：<p> 段落也算進主流字級。原本只看「當段落用的 div」，內文全是 <p>、
@@ -4967,9 +5044,14 @@ html.${HTML_CLASS}.jread-orion body {
       if (len < 4) continue;
       const pcs = win.getComputedStyle(p);
       if (pcs.display === 'none' || pcs.visibility === 'hidden') continue;
+      if (inHiddenChain(p)) continue;
       const pfs = Math.round(parseFloat(pcs.fontSize) || 0);
       if (!pfs) continue;
       weightByFs.set(pfs, (weightByFs.get(pfs) || 0) + len);
+    }
+    // 全部候選都在隱藏子樹裡（沒有任何看得到的字可以定主流）→ 退回舊算法、全部算進來
+    if (!weightByFs.size) {
+      for (const c of candidates) weightByFs.set(c.fs, (weightByFs.get(c.fs) || 0) + c.len);
     }
     let dominantFs = 0;
     let maxWeight = -1;
@@ -5206,8 +5288,7 @@ html.${HTML_CLASS}.jread-orion body {
       }
       return false;
     };
-    const carriers = articleEl.querySelectorAll(
-      `p, li, blockquote, dd, dt, [${TEXT_DIV_ATTR}="1"]`);
+    const carriers = articleEl.querySelectorAll(CJK_CARRIER_SEL); // v3.28.7（R4-09）：同一份清單
     const marked = [];
     for (const carrier of carriers) {
       if (carrier.closest(`[${BYLINE_ATTR}], [${KICKER_ATTR}]`)) continue;
@@ -5239,7 +5320,13 @@ html.${HTML_CLASS}.jread-orion body {
   // 的尾端。媒體不在 figure 裡就不搬。退出時搬回原位。
   // Jimmy 2026-11-20 指定收窄版：只處理「figure 裡沒有媒體的脫離型圖說」；普查範圍見
   // CHANGELOG v2.5.34。不驗：圖說與照片之間的實際距離（harness 截圖）
-  const DETACHED_CAP_MEDIA_SEL = 'img, picture, video, iframe, canvas, svg, object, embed';
+  // v3.28.7（review 2026-12-26 R4-09）：「什麼算媒體」的基底清單。各規則用「基底＋自己要
+  // 的」表達，差在哪、為什麼差寫在各自的定義旁（原本五份清單各寫各的，成員差一兩個、
+  // 沒有說明是刻意還是漏）
+  const MEDIA_CORE_TAGS = ['img', 'video', 'canvas', 'iframe'];
+  const mediaSel = (...extra) => MEDIA_CORE_TAGS.concat(extra).join(', ');
+  // 脫離圖說：圖可能是 <picture> 殼、向量圖、外掛物件
+  const DETACHED_CAP_MEDIA_SEL = mediaSel('picture', 'svg', 'object', 'embed');
   // v3.7.9：theguardian 1280 寬——站方把首圖圖說另放在作者列側欄（aside 裡的 figcaption），
   // 標題下那份被站方藏起來；側欄那份往前找照片會先經過導言 <p>（照片 → 標題 → 導言 → 側欄
   // 圖說），舊條件「中間不能有內文段落」擋掉。Jimmy 2026-11-27 裁定只做 guardian 1280 寬：
@@ -5503,8 +5590,19 @@ html.${HTML_CLASS}.jread-orion body {
   // 接中文，如 Hello, 世界）。兩條獨立替換可同時覆蓋 `中文,Hello,中文` 內的
   // 兩個逗號（第一個前 CJK 觸發、第二個後 CJK 觸發）。
   const PUNCT_CHARS = '[,.:;?!]';
-  const PUNCT_RE_CJK_BEFORE = new RegExp('(' + PUNCT_BOUNDARY_CJK + ')(' + PUNCT_CHARS + ')', 'g');
+  // v3.28.5（review 2026-12-26 R4-01）：「CJK 在前」那條改成比對**一整串**標點。原本只比一個字元，
+  // 連續標點只有緊貼漢字的那一個被轉：`他說...然後` → `他說。.。然後`、`真的嗎??` → `真的嗎？?`
+  //（語料庫實證：巴哈姆特、商周、中時、自由的內文都有 `。..` 這種殘骸）。整串的規則在 convertPunctRun
+  const PUNCT_RE_CJK_BEFORE = new RegExp('(' + PUNCT_BOUNDARY_CJK + ')(' + PUNCT_CHARS + '+)', 'g');
   const PUNCT_RE_CJK_AFTER = new RegExp('(' + PUNCT_CHARS + ')(?=' + PUNCT_BOUNDARY_CJK + ')', 'g');
+  // 一串半形標點怎麼轉：
+  //   - 連續兩個以上的句點是刪節號，原樣保留（不改成 `…`——那是文案取捨，維持作者寫的樣子）
+  //   - 其餘逐字轉全形（`??` → `？？`、`?!` → `？！`、`!!!` → `！！！`）
+  //   - 單一句點後面緊接英數字不轉：`報告.pdf`、`中文.NET`、`商周.com` 是名稱的一部分不是句號
+  function convertPunctRun(run, nextCh) {
+    if (run === '.' && nextCh && /[A-Za-z0-9]/.test(nextCh)) return run;
+    return run.replace(/\.{2,}|[,.:;?!]/g, (m) => (m.length > 1 ? m : PUNCT_MAP[m]));
+  }
   // 半形括號 ( ) 只在「兩側都緊鄰 CJK 邊界」時轉全形——避免 `中文 (English)`
   // 變成不對稱的 `中文（English)`；混合 ASCII 內容時保留半形交給 pangu 補空白。
   const PAREN_OPEN_RE = new RegExp('(' + PUNCT_BOUNDARY_CJK + ')\\((?=' + PUNCT_BOUNDARY_CJK + ')', 'g');
@@ -5533,9 +5631,14 @@ html.${HTML_CLASS}.jread-orion body {
 
   function fullwidthPunct(s) {
     return s
-      .replace(PUNCT_RE_CJK_BEFORE, (m, cjk, p) => cjk + PUNCT_MAP[p])
-      .replace(PUNCT_RE_CJK_AFTER, (m, p, offset, str) =>
-        (p === '.' && isListNumberDot(str, offset)) ? m : PUNCT_MAP[p])
+      .replace(PUNCT_RE_CJK_BEFORE, (m, cjk, run, offset, str) => cjk + convertPunctRun(run, str.charAt(offset + m.length)))
+      // 「標點後接 CJK」：刪節號的最後一點不轉（`abc...然後`）；`?` `!` 連串時前面幾個也一起轉
+      //（`Hello?!世界`），其餘標點維持只轉緊貼漢字的那一個（`e.g.,中文` 不可變成 `e.g。，中文`）
+      .replace(PUNCT_RE_CJK_AFTER, (m, p, offset, str) => {
+        if (p === '.' && (str.charAt(offset - 1) === '.' || isListNumberDot(str, offset))) return m;
+        return PUNCT_MAP[p];
+      })
+      .replace(/[?!]+(?=[？！])/g, (m) => m.replace(/[?!]/g, (c) => PUNCT_MAP[c]))
       .replace(PAREN_OPEN_RE, '$1（')
       .replace(PAREN_CLOSE_RE, '$1）');
   }
@@ -5595,12 +5698,7 @@ html.${HTML_CLASS}.jread-orion body {
     if (root.nodeType === 3) {
       if (!/\S/.test(root.nodeValue)) return;
       if (panguShouldSkipNode(root, articleEl)) return;
-      const before = root.nodeValue;
-      const after = panguize(before);
-      if (after !== before) {
-        changes.push({ node: root, original: before });
-        root.nodeValue = after;
-      }
+      panguApplyToTextNode(root, changes);
       return;
     }
     if (root.nodeType !== 1) return;
@@ -5614,14 +5712,20 @@ html.${HTML_CLASS}.jread-orion body {
       }
     });
     let n;
-    while ((n = walker.nextNode())) {
-      const before = n.nodeValue;
-      const after = panguize(before);
-      if (after !== before) {
-        changes.push({ node: n, original: before });
-        n.nodeValue = after;
-      }
-    }
+    while ((n = walker.nextNode())) panguApplyToTextNode(n, changes);
+  }
+  // v3.28.5（review 2026-12-26 R4-03）：每筆紀錄多記「我們寫進去的值」（last），還原改反序。
+  // observer 對每個 addedNodes 都會再跑一次，DOM 搬動（同一個節點被移到別處：翻譯後重切段落、
+  // 晚到的圖說搬移）也算 added。原本 panguize 不是冪等的（R4-01 的連續標點），同一個節點會留下
+  // 兩筆（原文→A、A→B），還原又是正序：第一筆比對不到跳過、第二筆把 B 寫回 A，退出後停在 A。
+  // R4-01 修完後 panguize 冪等，重跑不會再產生第二筆；反序＋比對 last 是第二道——站方在中間改過
+  // 文字再被我們處理時，一筆一筆倒著退，退到站方改的那一版就停（不會蓋掉站方的改動）
+  function panguApplyToTextNode(node, changes) {
+    const before = node.nodeValue;
+    const after = panguize(before);
+    if (after === before) return;
+    changes.push({ node, original: before, last: after });
+    node.nodeValue = after;
   }
 
   // apply 入口：對 articleEl 一次性掃完 + 起 MutationObserver 接後續注入內容
@@ -5652,11 +5756,12 @@ html.${HTML_CLASS}.jread-orion body {
       try { snapshot.observer.disconnect(); } catch {}
     }
     if (Array.isArray(snapshot.changes)) {
-      for (const c of snapshot.changes) {
+      // 反序還原（R4-03）；比對的是「我們最後寫進去的值」——站方之後改過的不覆蓋
+      for (let i = snapshot.changes.length - 1; i >= 0; i--) {
+        const c = snapshot.changes[i];
         if (!c || !c.node) continue;
-        // 只有 nodeValue 仍為 panguize 過的字串才還原，避免覆蓋原站之後改動
-        const after = panguize(c.original);
-        if (c.node.nodeValue === after) {
+        const ours = c.last !== undefined ? c.last : panguize(c.original);
+        if (c.node.nodeValue === ours) {
           c.node.nodeValue = c.original;
         }
       }
@@ -6052,7 +6157,8 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
       if (!(pr.width > 0) || r.width >= pr.width - 1) continue;
       if (el.closest(`[data-jread-hidden="1"], table, figure, [${BYLINE_ATTR}], [${KICKER_ATTR}]`)) continue;
       if (el.querySelector(DEFLOAT_TEXT_BLOCKER_SEL)) continue;
-      if ((el.textContent || '').trim().length < DEFLOAT_TEXT_MIN_CHARS) continue;
+      // v3.28.8（R4-06）：CJK 權重——中文拉出引文 40 字起算文字方塊（原本要 80 字）
+      if (NS.cjkWeightedLen((el.textContent || '').trim()) < DEFLOAT_TEXT_MIN_CHARS) continue;
       cands.push(el);
     }
     if (!cands.length) return;
@@ -6322,7 +6428,8 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
   //     分支裡，媒體那一支與圖說那一支之間有帶文字的兄弟
   // 這條驗 X、不驗 Y：這段只認語意上的 <figcaption>；div 圖說由開頭的 findDivCaption 段
   // 處理（v2.5.36），p / span 當圖說的站不處理。只做進場當下這一次，晚插入的 figure 不補標
-  const CAP_MEDIA_SEL = 'img, picture, video, svg, canvas, iframe';
+  // figure／圖說殼裡的媒體：不含 object／embed（沒有實案），其餘同脫離圖說
+  const CAP_MEDIA_SEL = mediaSel('picture', 'svg');
   // v2.5.36：用 div 當圖說的站（Jimmy 2026-11-21 回報 cnbc：圖說離圖很遠、沒置中）。
   // cnbc 結構：wrapper > [圖片殼（只有圖）, div > [div 圖說 12px, div 來源 12px]]，
   // 內文 17–18px；v2.5.23 / v2.5.24 的圖說規則只認 <figcaption>，整條沒套到。
@@ -6352,7 +6459,8 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
   let bodyTextSelLoose = '';
   // <picture> 不列：從裡面的 <img> 往上爬會經過它（img 自己的下邊距也要歸零——cnbc
   // 的 img 帶 24px margin-bottom，穿出 picture 落在外層殼的 padding 裡）
-  const DIV_CAP_MEDIA_SEL = 'img, video, canvas, iframe';
+  // 只有基底：<picture> 不列的理由見上；svg 多半是圖示，拿來當「圖」會把圖示旁的字當圖說
+  const DIV_CAP_MEDIA_SEL = mediaSel();
   // 舊快照（登記簿缺席的 jsdom 最小 NS 環境用）
   const capPadPrev = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
   // v2.5.37：圖與圖說直接排在主文裡（前後都是內文段落）的站——圖後面緊接的第一個帶字
@@ -6561,7 +6669,8 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
   // 只包著破圖的外殼（<p> / <a> / <picture> / <figure>，含圖說）一起藏，不留空段落；
   // 外殼裡還有文字或其他媒體就只藏圖。圖之後載入成功（load 事件）兩種標記都拿掉。
   // 回 { stop }：移除監聽並清掉全部標記（restore 用）。
-  const BROKEN_MEDIA_SEL = 'img, picture, video, audio, iframe, canvas, svg, object, embed';
+  // 破圖外殼「還有沒有別的媒體」：範圍最寬，連 audio 都算（外殼裡有播放器就不是空殼）
+  const BROKEN_MEDIA_SEL = mediaSel('picture', 'audio', 'svg', 'object', 'embed');
   function isLazyPendingImg(img) {
     const src = (img.getAttribute('src') || '').trim();
     const srcset = (img.getAttribute('srcset') || '').trim();
@@ -6577,9 +6686,14 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
   // 外殼除了已標記的破圖之外還有沒有會顯示的東西（<figure> 的圖說不算——沒有圖的圖說沒有意義）
   function brokenWrapHasOtherContent(el) {
     const isFigure = el.tagName === 'FIGURE';
+    // v3.28.5（review 2026-12-26 R5-02）：不會顯示的子樹不算內容。腳本啟用的文件裡 <noscript> 的內容是
+    // 一顆文字節點（整段 HTML 原始碼）——lazy-load 常見的 `<figure><img data-…><noscript><img></noscript>
+    // <figcaption>` 圖載入失敗時，figure 被那顆文字節點判成「還有內容」，破圖藏了、沒有圖的圖說留著
+    const NOT_SHOWN = 'script, style, noscript, template, [data-jread-hidden="1"]';
     for (const m of el.querySelectorAll(BROKEN_MEDIA_SEL)) {
       if (m.tagName === 'PICTURE') continue; // 看裡面的 img
       if (m.tagName === 'IMG' && m.hasAttribute(BROKEN_IMG_ATTR)) continue;
+      if (m.closest(NOT_SHOWN)) continue;
       return true;
     }
     const doc = el.ownerDocument;
@@ -6589,6 +6703,7 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
       if (!/\S/.test(n.nodeValue || '')) continue;
       const pe = n.parentElement;
       if (isFigure && pe && pe.closest && pe.closest('figcaption')) continue;
+      if (pe && pe.closest && pe.closest(NOT_SHOWN)) continue;
       return true;
     }
     return false;
@@ -7244,7 +7359,7 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
         progressBarStyle: PROGRESS_BAR_STYLES.indexOf(s.progressBarStyle) >= 0
           ? s.progressBarStyle
           : DEFAULTS.progressBarStyle,
-        // v2.3.0：左右對齊三段，白名單驗證（未知值 / 舊資料回退 'cjk' = 既有行為）
+        // v2.3.0：左右對齊三段，白名單驗證（未知值 / 舊資料回退預設值；v2.5.45 起預設是 'off'）
         textJustify: TEXT_JUSTIFY_MODES.indexOf(s.textJustify) >= 0
           ? s.textJustify
           : DEFAULTS.textJustify
@@ -7302,13 +7417,15 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
           const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
           if (!t) continue;
           if (el.tagName === 'P' && NS.cjkWeightedLen(t) >= 80) continue; // 內文段落不是偽標題候選
-          if (t.length > PSEUDO_HEADING_MAX_LEN) continue;
+          if (NS.cjkWeightedLen(t) > PSEUDO_HEADING_MAX_LEN) continue; // v3.28.7（R5-05）：與上一行同一把尺（CJK 權重）
           cands.push({ el, t });
         }
         pseudoBodyFs = best;
         for (const { el, t } of cands) {
           if (/[.。]$/.test(t)) continue;
           if (el.closest('li, td, th, blockquote, figcaption, caption, figure, a, button, [role="button"], h1, h2, h3, h4, h5, h6')) continue;
+          // v3.28.5（R5-01 同型）：作者列裡放大的作者名不是偽標題——字級歸作者列管，理由同圖說那一條
+          if (el.closest(`[${BYLINE_ATTR}]`)) continue;
           if (el.querySelector('p, div, ul, ol, table, blockquote, figure, img, picture, video, iframe, svg, h1, h2, h3, h4, h5, h6')) continue;
           const cs = win.getComputedStyle(el);
           const fs = parseFloat(cs.fontSize) || 0;
@@ -8876,7 +8993,7 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
               // 「圖說」用文字長度分辨：頭像 <figure> 的 figcaption 只放作者名（短），
               // 長於 BYLINE_CAPTION_MIN_LEN 的是照片說明
               const bhasImageCaption = (el) => Array.from(el.querySelectorAll('figcaption'))
-                .some((fc) => bnorm(fc.textContent).length >= BYLINE_CAPTION_MIN_LEN);
+                .some((fc) => NS.cjkWeightedLen(bnorm(fc.textContent)) >= BYLINE_CAPTION_MIN_LEN); // v3.28.7（R5-03）：CJK 權重，中文圖說 13 字起
               let root = seed;
               while (root.parentElement && root.parentElement !== articleEl &&
                      beforeBody(root.parentElement) &&
@@ -9843,6 +9960,10 @@ ${[2, 3, 4, 5].map((n) => `[${ARTICLE_ATTR}="1"] [${DROP_CAP_ATTR}="c${n}"]::fir
             // v2.5.36：div 圖說（CAP_DIV_ATTR）比照
             for (const fc of articleEl.querySelectorAll(`figcaption, [${CAP_DIV_ATTR}]`)) {
               if (fc.closest('[data-jread-hidden="1"]')) continue;
+              // v3.28.5（review 2026-12-26 R5-01）：作者列裡的 figcaption（頭像 figure 的圖說放作者名）不寫。
+              // 作者列的字級由 unifyFont 統一成 inherit 並登記還原；這裡再寫一次時記到的「原值」是
+              // 那個 inherit，還原順序又排在作者列之後 → 退出後留下 `font-size: inherit !important`
+              if (fc.closest(`[${BYLINE_ATTR}]`)) continue;
               // 一律寫（不比對現值）：樣式表的 0.8em 後備是相對父層，算出值剛好等於目標
               // 不代表父層字級之後不變
               capPending.push(fc);

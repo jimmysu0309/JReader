@@ -349,6 +349,13 @@
     applyZoom();
   }
 
+  // v3.28.8（review 2026-12-26 R7b-06）：zoom.tx／ty 是相對「圖片未變形時的位置」的位移。視窗尺寸
+  // 變了（手機旋轉、桌面縮視窗）基準跟著變，位移沿用舊值會讓圖偏到畫面外，要再碰一下才拉回來
+  function onViewportResize() {
+    if (!imgEl || touch || pinch || pan || mousePan) return; // 手勢進行中不動，放手時本來就會 settle
+    settle();
+  }
+
   function onTouchStart(e) {
     // 頁面本來就被瀏覽器放大（Safari 開預覽前就縮放過）→ 照舊全交給瀏覽器
     if (pageZoomed()) { touch = null; tapStart = null; return; }
@@ -553,6 +560,7 @@
     window.addEventListener('keydown', onKeydown, true);
     window.addEventListener('keypress', onKeyOther, true);
     window.addEventListener('keyup', onKeyOther, true);
+    window.addEventListener('resize', onViewportResize);
 
     savedScroll = { x: window.scrollX, y: window.scrollY };
     document.documentElement.appendChild(host);
@@ -574,6 +582,8 @@
         // 候選反而比較小（連結指向縮圖）就不換
         if (forImg.naturalWidth && this.naturalWidth < forImg.naturalWidth) return;
         forImg.src = hi;
+        // R7b-06：換上較大的來源後圖的版面尺寸可能變了，已放大／拖移過的位移要重算
+        forImg.addEventListener('load', function () { if (imgEl === forImg && !touch && !pinch && !pan && !mousePan) settle(); }, { once: true });
       };
       preloader.onerror = function () { /* 留原本那張 */ };
       preloader.src = hi;
@@ -593,6 +603,7 @@
     window.removeEventListener('keydown', onKeydown, true);
     window.removeEventListener('keypress', onKeyOther, true);
     window.removeEventListener('keyup', onKeyOther, true);
+    window.removeEventListener('resize', onViewportResize);
     if (mousePan) { // 拖到一半關掉（Esc）：拆掉拖移期間掛在 window 的 listener
       window.removeEventListener('mousemove', onMouseMove, true);
       window.removeEventListener('mouseup', onMouseUp, true);
@@ -610,8 +621,13 @@
     var reduce = false;
     try { reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { /* noop */ }
     if (immediate || reduce || !st) { teardown(h); return; }
-    // 淡出期間不再接事件（否則連點會落在正在消失的層上）
-    h.style.pointerEvents = 'none';
+    // 淡出期間宿主照樣接事件、但全部吃掉。v3.28.8（review 2026-12-26 R7b-04）：原本設
+    // pointer-events:none 讓連點不落在正在消失的層上，結果第二下穿到底下的文章——底下是連結就
+    // 導航離開、是另一張圖就又開一個預覽
+    var swallow = function (e) { e.stopPropagation(); if (e.cancelable) e.preventDefault(); };
+    ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'wheel'].forEach(function (t) {
+      h.addEventListener(t, swallow, { capture: true, passive: false });
+    });
     st.style.opacity = '';
     st.classList.remove('show');
     setTimeout(function () { teardown(h); }, FADE_MS + 30);
@@ -652,6 +668,10 @@
         }
       }
     }
+    // v3.28.8（review 2026-12-26 R7b-05）：<picture> 用不同 <source> 做版面裁切時，只從「目前這張圖
+    // 出自的那一個來源」挑大圖。原本 img 自己的 srcset 與所有符合的 <source> 一起比大小，桌面顯示
+    // 橫式裁切、預覽卻換成更大的手機直式裁切——跟點的那張不是同一張圖
+    srcsets = narrowToCurrentSource(srcsets, lastPathSeg(t.currentSrc || t.src));
     var hi = pickHiResSource({
       currentSrc: t.currentSrc || t.src,
       anchorHref: a ? a.href : null,
@@ -659,6 +679,15 @@
       baseHref: document.baseURI
     });
     return open(t, { hiResUrl: hi });
+  }
+
+  // 純決策：候選 srcset 裡有哪一組含目前這張圖的檔名就只留那一組；都對不上（CDN 改寫網址）就照舊全留
+  function narrowToCurrentSource(srcsets, curSeg) {
+    if (!curSeg || curSeg === '\u0000' || srcsets.length < 2) return srcsets;
+    for (var i = 0; i < srcsets.length; i++) {
+      if (String(srcsets[i]).indexOf(curSeg) !== -1) return [srcsets[i]];
+    }
+    return srcsets;
   }
 
   function lastPathSeg(u) {
@@ -669,6 +698,7 @@
     isOpen: isOpen,
     open: open,
     close: close,
-    handleClick: handleClick
+    handleClick: handleClick,
+    _narrowToCurrentSource: narrowToCurrentSource
   };
 })(typeof window !== 'undefined' ? window : this);

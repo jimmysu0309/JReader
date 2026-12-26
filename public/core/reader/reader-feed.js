@@ -1449,7 +1449,9 @@
             r = await PC.listDocuments({ service, creds, query: Object.assign({}, cfg.query, { pageCursor: paging.cursor }) });
           } catch (_) { r = null; } // serviceErrorMessage 對 null 回通用文案（錯誤碼表只在 popup-core）
           paging.loading = false;
-          if (gen !== loadGen) return; // 已切分頁 / 重新載入
+          // 已切分頁 / 重新載入。v3.28.3（review 2026-12-26 R8-02）：按鈕要還原——那次重新載入若結果跟畫面一樣
+          // 不會重畫（也就不會經過 updateMore），按鈕會一直停在停用的「載入中…」，切分頁才恢復
+          if (gen !== loadGen) { updateMore(((shown && shown.all) || []).length); return; }
           if (!r || !r.ok) {
             paging.limit -= MORE_STEP;
             toast(archiveErrorMessage(r, _t('載入更多')), 'error');

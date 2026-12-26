@@ -119,6 +119,32 @@
       eachOtherFrame((other) => other._remoteChange(clone(changes), area));
     }
 
+    // v3.28.4（review 2026-12-26 R10-03）：寫入先改記憶體副本、發 onChanged，再交給 backend 存。backend 存不進去
+    //（網頁版 localStorage 配額滿、App 的原生橋回錯）時，原本副本與畫面停在新值、儲存還是舊值——這一頁
+    // 看起來改成功，重新整理就變回去，而且其他 frame 已經收到 onChanged。存失敗就把副本還原、補發一次
+    // 反向的 onChanged，再把錯誤丟回呼叫端。undo＝[{ k, had, old, cur }]；只還原「現在仍是這次寫的值」的項目
+    //（中間被別的寫入蓋過的不動）
+    function persistOrUndo(area, setItems, removeKeys, undo) {
+      const map = cache[area];
+      const fail = (e) => {
+        const back = {};
+        for (const u of undo) {
+          const has = map.has(u.k);
+          if (u.cur.set ? !(has && sameJson(map.get(u.k), u.cur.value)) : has) continue;
+          if (u.had) map.set(u.k, u.old); else map.delete(u.k);
+          const c = {};
+          if (u.cur.set) c.oldValue = clone(u.cur.value);
+          if (u.had) c.newValue = clone(u.old);
+          back[u.k] = c;
+        }
+        fire(back, area);
+        throw e;
+      };
+      let p;
+      try { p = Promise.resolve(b.persist(area, setItems, removeKeys)); } catch (e) { p = Promise.reject(e); }
+      return p.then(() => undefined, fail);
+    }
+
     function makeArea(area) {
       const map = cache[area];
       return {
@@ -141,6 +167,7 @@
           return ready.then(() => {
             const changes = {};
             const setItems = {};
+            const undo = [];
             for (const k of Object.keys(items || {})) {
               if (items[k] === undefined) continue;
               if (pinned[area].has(k)) continue;
@@ -149,11 +176,12 @@
               const old = map.get(k);
               map.set(k, v);
               setItems[k] = v;
+              undo.push({ k, had, old, cur: { set: true, value: v } });
               if (!had || !same(old, v)) changes[k] = had ? { oldValue: clone(old), newValue: clone(v) } : { newValue: clone(v) };
             }
             fire(changes, area);
             if (!Object.keys(setItems).length) return undefined;
-            return Promise.resolve(b.persist(area, setItems, [])).then(() => undefined);
+            return persistOrUndo(area, setItems, [], undo);
           });
         },
         remove(keys) {
@@ -161,15 +189,18 @@
             const list = (Array.isArray(keys) ? keys : [keys]).filter((k) => typeof k === 'string');
             const changes = {};
             const removed = [];
+            const undo = [];
             for (const k of list) {
               if (!map.has(k) || pinned[area].has(k)) continue;
-              changes[k] = { oldValue: clone(map.get(k)) };
+              const old = map.get(k);
+              changes[k] = { oldValue: clone(old) };
               map.delete(k);
               removed.push(k);
+              undo.push({ k, had: true, old, cur: { set: false } });
             }
             fire(changes, area);
             if (!removed.length) return undefined;
-            return Promise.resolve(b.persist(area, {}, removed)).then(() => undefined);
+            return persistOrUndo(area, {}, removed, undo);
           });
         },
         clear() {

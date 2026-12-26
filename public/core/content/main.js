@@ -43,7 +43,13 @@
   // 會 throw）時退回 GET_SETTINGS round-trip——Chrome 的 SW 正常時仍可救；
   // 兩邊都死則 resolve(null)，與舊行為的降級結果一致。
   async function getSettings() {
-    const defaults = window.__JReadSettingsDefaults || {};
+    // v3.28.2（review 2026-12-26 R6-01）：憑證欄位不讀。content 端從不使用任何憑證（v1.6.26 的原則），
+    // 但原本只有 SW 的 GET_SETTINGS fallback 有裁、這條主路徑拿整份預設值當 key 去讀——每個分頁載入
+    // 就把全部 token／API key 讀進來，還序列化進設定簽章（在設定頁改 token 會多觸發一次版面重套）。
+    // 兩條通道回同一個形狀。需要憑證的路徑（Safari 直送、floating-icon 的 jreaderUrl）各自直讀 storage
+    const allDefaults = window.__JReadSettingsDefaults || {};
+    const stripCred = window.__JReadStripCredentialSettings;
+    const defaults = typeof stripCred === 'function' ? stripCred(allDefaults) : allDefaults;
     return new Promise(resolve => {
       // v0.8.144：在讀取邊界把英文（拉丁）fallback 字型選擇前接到 fontFamily
       // base stack——styler 下游維持「只認 fontFamily 整串字面值」的契約不變。
@@ -121,6 +127,13 @@
   function onEscKey(e) {
     if (e.key !== 'Escape' && e.code !== 'Escape') return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // v3.28.6（review 2026-12-26 R7b-03）：按住不放的重複 keydown 不處理——同一下按鍵只關一層。
+    // 圖片預覽第一個 keydown 就關掉並拆掉自己的 listener，按得久一點（約半秒）系統送來的重複
+    // keydown 已經沒有預覽層讓位，會接著退出閱讀模式（真 Chromium 實測 Esc 的 repeat 序列是
+    // false、true、true）。選單、浮層同理
+    if (e.repeat) return;
+    // v3.28.6（R7b-01）：懸浮圖示的選單開著時讓位，由選單自己的 Esc 處理收掉
+    if (NS.floating && typeof NS.floating.isMenuOpen === 'function' && NS.floating.isMenuOpen()) return;
     // v1.7.41（M3）：懸浮圖示長按面板開啟時，ESC 讓 floating-icon 的
     // panelKeyHandler 關面板——本 listener 註冊早、capture phase 先執行，
     // 不讓位會 stopPropagation + 同時退出閱讀模式（一顆 ESC 撞兩層 UI）。
@@ -244,6 +257,13 @@
     // Space 由 paged-mode.js 接手為「翻下一頁」。兩模組對同一個 Space 鍵
     // 是互斥事實，以 pagedMode installed 狀態作單一判定源。
     if (NS.pagedMode && NS.pagedMode.isInstalled()) {
+      NS.spaceScroll.uninstall();
+      return;
+    }
+    // v3.28.3（review 2026-12-26 R6-02）：編輯模式中不裝——suspendReaderInteractions 進編輯時拆掉了，但任何一次
+    // 重套（翻頁模式暫停排的那次、編輯中改字級）都會經過這裡把它裝回來，Space 又變成捲一段。
+    // 離開編輯時 restoreReaderInteractions 會再 sync 一次
+    if (NS.editMode && typeof NS.editMode.isActive === 'function' && NS.editMode.isActive()) {
       NS.spaceScroll.uninstall();
       return;
     }
@@ -468,6 +488,15 @@
   // data-jread-x-reader>`，後續 cleaner / styler / Readwise / keyguard / ESC
   // 流程都對這個合成容器跑——所以這分支只是「在跑 cleaner/styler 之前先建容器」，
   // 退出時除了走 styler.restore / cleaner.restore 之外多 remove 合成容器。
+  // 進場途中的 await 回來後，頁面還是不是進場當下那一頁（R6-05）
+  function enterWentStale(routeBefore, container) {
+    return spaRouteKey(location.href) !== routeBefore || !container || !container.isConnected;
+  }
+  // detect() 走 shadow DOM fallback 時會把文章複本掛到 body；進場中途放棄時要收掉（R6-05）
+  function dropDetectArtifacts() {
+    try { document.querySelectorAll('[data-jread-shadow-replica="1"]').forEach((r) => r.remove()); } catch (_) { /* noop */ }
+  }
+
   async function enterXThreadMode(opts) {
     // v0.8.36：尊重 silent flag（v0.7.155 漏網——x.com 是 SPA，路由變化
     // silent 重進在容器偵測失敗時不該彈錯誤 toast）
@@ -478,7 +507,14 @@
       if (!silent) showToast(_t('此頁無法偵測主推文'), 'error');
       return false;
     }
+    const routeBefore = spaRouteKey(location.href);
     const settings = await getSettings();
+    // v3.28.6（review 2026-12-26 R6-05）：await 之後重驗（generic 路徑 v1.7.41 就有，這兩條合成容器
+    // 路徑漏了）。空窗裡 SPA 換頁時不對舊貼文的合成容器完成進場
+    if (enterWentStale(routeBefore, container)) {
+      try { NS.xThread.exit(); } catch (_) { /* noop */ }
+      return false;
+    }
     NS.state.articleEl = container;
     NS.state.confidence = 1;
     // v1.6.27：與 generic path 同款累加器模式（rollback 缺口修法）
@@ -510,7 +546,12 @@
       if (!silent) showToast(_t('此頁無法偵測主貼文'), 'error');
       return false;
     }
+    const routeBefore = spaRouteKey(location.href);
     const settings = await getSettings();
+    if (enterWentStale(routeBefore, container)) {
+      try { NS.fbPost.exit(); } catch (_) { /* noop */ }
+      return false;
+    }
     NS.state.articleEl = container;
     NS.state.confidence = 1;
     // FB 合成容器跳過 cleaner.clean——fb-post.js pruneReaderClone 已做精準清理
@@ -631,13 +672,13 @@
     // await 回來後若照跑會對 disconnected 元素完成整套 enter：active=true 但
     // 畫面沒有卡片，800ms 輪詢也不會修正（URL 已被記成「處理過」）。與
     // scheduleReapply 的 isConnected guard 同款慣例。
-    if (!result.el || !result.el.isConnected) return false;
+    if (!result.el || !result.el.isConnected) { dropDetectArtifacts(); return false; }
     // v2.5.14：翻頁模式進場要拿本機位置記錄與原頁位置比對（resolveEnterPagedOverride）。
     // 放在捕捉錨點之前讀——「捕捉 → cleaner.clean」之間不可再插 await。讀完同樣要
     // 重驗 isConnected（與上面 getSettings 的空窗同一個理由）
     const localPagedEntry = (settings && settings.pagedMode === true)
       ? await readLocalPagedPosition(settings) : null;
-    if (!result.el.isConnected) return false;
+    if (!result.el.isConnected) { dropDetectArtifacts(); return false; }
     NS.state.articleEl = result.el;
     NS.state.confidence = result.confidence;
     // v1.7.49：進場捲動同步——必須趁 cleaner.clean 還沒動幾何時捕捉（見函式註解）
@@ -1037,37 +1078,46 @@
     // NS.markLeadingBylineForExport），clone 後移除標記節點、再還原 live 標記
     //（不影響閱讀模式顯示）。layout / naturalWidth 在 detached clone 上量不到，
     // 故偵測必須跑在 live rootEl。
-    const bylineMarked = (NS && NS.markLeadingBylineForExport)
-      ? NS.markLeadingBylineForExport(rootEl) : [];
+    // v3.28.4（review 2026-12-26 R6-06）：五支標記函式改 live DOM，原本還原寫在 clone 之後、沒有 try/finally——
+    // 任何一支或 cloneNode 丟錯，前面標好的 data-jread-rw-strip 就留在頁面上；下一次送出時 clone 會把
+    // 上次殘留的標記元素一起刪掉（例如主圖比對換了結果，上次標的那張就憑空消失）。標記收進 marks，
+    // 不論成敗都在 finally 還原
+    const marks = { strip: [], gap: [] };
+    const track = (list, key) => { for (const el of list) marks[key].push(el); return list; };
+    const restoreMarks = () => {
+      marks.strip.forEach(el => el.removeAttribute('data-jread-rw-strip'));
+      marks.gap.forEach(el => el.removeAttribute('data-jread-gap-before'));
+      marks.strip.length = 0; marks.gap.length = 0;
+    };
+    let clone;
+    try {
+    track((NS && NS.markLeadingBylineForExport)
+      ? NS.markLeadingBylineForExport(rootEl) : [], 'strip');
     // v0.8.124：標記重複的文首 hero 主圖（Readwise 用 image_url 另 render cover、
     // body 殘留同張 hero 會重複）。與 byline 共用 data-jread-rw-strip 標記。
-    const heroMarked = (NS && NS.markHeroImageForExport)
-      ? NS.markHeroImageForExport(rootEl) : [];
+    track((NS && NS.markHeroImageForExport)
+      ? NS.markHeroImageForExport(rootEl) : [], 'strip');
     // v0.8.127：標記 reader 內 display:none 的子樹（站點響應式重複版本中非當前斷點
     // 那份；使用者看不到、但 outerHTML 會序列化 → Readwise 無 CSS 全 render 出來，
     // 翻譯時造成同段中英重複 + 隱藏 byline 殘留）。必須在 clone 前標記 live（clone
     // 無 layout 量不到 computed display）。與 byline / hero 共用 data-jread-rw-strip。
-    const hiddenMarked = (NS && NS.stripHiddenForExport)
-      ? NS.stripHiddenForExport(rootEl) : [];
+    track((NS && NS.stripHiddenForExport)
+      ? NS.stripHiddenForExport(rootEl) : [], 'strip');
     // v3.26.9：疊在同一張圖上面的 out-of-flow 副本（click-to-zoom overlay）。要量
     // computed position 與 rect，在 clone 前標 live；排在 hero / 隱藏子樹之後——in-flow
     // 那張若已被剝，副本就不算重複、保留
-    const overlayMarked = NS.markOverlayImageTwinsForExport(rootEl);
+    track(NS.markOverlayImageTwinsForExport(rootEl), 'strip');
     // v3.8.9：圖說內靠站方 CSS 隔開、HTML 沒有空白的相鄰兩段字（Wired 圖說與出處）。
     // 要量 layout，在 clone 前標 live；clone 後在標記元素前補空格、還原 live
-    const gapMarked = NS.markCaptionInlineGapsForExport(rootEl);
-    const clone = rootEl.cloneNode(true);
-    gapMarked.forEach(el => el.removeAttribute('data-jread-gap-before'));
+    track(NS.markCaptionInlineGapsForExport(rootEl), 'gap');
+    clone = rootEl.cloneNode(true);
+    } finally { restoreMarks(); }
     clone.querySelectorAll('[data-jread-gap-before]').forEach((el) => {
       el.parentNode.insertBefore(el.ownerDocument.createTextNode(' '), el);
     });
     // 0. 移除文首 byline / dateline meta（Readwise metadata 已記錄作者 + 發表日期）
     //    + 重複的 hero 主圖（image_url 另 render cover）+ display:none 隱藏子樹
     clone.querySelectorAll('[data-jread-rw-strip="1"]').forEach(n => n.remove());
-    bylineMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
-    heroMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
-    hiddenMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
-    overlayMarked.forEach(el => el.removeAttribute('data-jread-rw-strip'));
     // 0.5 Shinkansen 雙語（dual）模式：只留中文譯文、移除原文（避免同段原文 + 譯文
     //     重複送進 Readwise）。在 clone 上操作、不動 live reader 的雙語顯示。
     //     未翻譯 / 非 dual 頁面為 no-op。邏輯單一資料源在 NS.collapseShinkansenDual。
@@ -2226,6 +2276,15 @@
       // v2.5.12：翻頁模組剛裝好、頁數已量——跳到切換前捲動位置對應的頁
       if (pagedTurningOn) applyPagedSwitchPage(pagedSwitchOnRatio);
       syncSpaceScrollFromSettings(settings);
+      } catch (err) {
+        // v3.28.6（review 2026-12-26 R6-03）：重套途中丟例外時 styler.restore 可能已經跑完——
+        // 閱讀樣式撤了、state.active 還是 true、簽章也已更新（之後切回分頁的重套會判定「設定沒變」
+        // 而不跑），使用者看到半套頁面、再改設定也救不回。進場路徑對同樣的失敗有 rollback，這裡補上：
+        // 簽章清掉，再走逐段容錯的退出把頁面還原成原站
+        lastAppliedSettingsSig = null;
+        try { console.warn('[JRead] 重套失敗，退出閱讀模式還原頁面：', err); } catch (_) { /* noop */ }
+        try { if (typeof JLog !== 'undefined') JLog.log('error', 'reader', 'reapply failed', { message: String((err && err.message) || err) }); } catch (_) { /* log 不可影響主流程 */ }
+        try { if (NS.state.active) exitReaderModeImpl(); } catch (_) { /* 還原失敗：console 已有訊號 */ }
       } finally { flushReapplyWaiters(); }
     }, 200);
   }
@@ -2288,6 +2347,13 @@
       const allowed = ['toggle-reader-mode', 'toggle-youtube-borderless', 'toggle-paged-mode', 'send-to-service'];
       if (!allowed.includes(command)) {
         sendResponse({ ok: false });
+        return; // sync
+      }
+      // v3.28.1：同一次按鍵已由網頁 keydown 那層執行過（custom-shortcuts.js 預設鍵 fallback）
+      // → 不再做一次。要回 ok，否則 SW 會當成內容腳本沒注入而重新注入
+      const CS = NS.customShortcuts;
+      if (CS && typeof CS.claimCommand === 'function' && !CS.claimCommand(command, 'browser')) {
+        sendResponse({ ok: true });
         return; // sync
       }
       (async () => {
@@ -2831,6 +2897,19 @@
   // v3.21.0：自己人換了網址（JReader 文章頁把 article.html?id=…&meta=…&tab=… 收短成只剩 id，reader-cache
   // shortenArticleUrl）不是換頁——把「上次看到的路由」對齊現在的網址，下面的偵測才不會當成 SPA 導航去退出 / 重進
   NS.syncSpaRouteKey = function () { _spaLastUrl = spaRouteKey(location.href); };
+
+  // v3.28.6（review 2026-12-26 R7-04）：頁內錨點導航後重送工具列圖示狀態。Chrome 對片段導航
+  //（點註腳、目錄的 #anchor）也會發 tabs.onUpdated 的 status:'loading'，背景程式看到就把圖示與 ✓
+  // 清掉（那是為了整頁導航後不殘留上一頁的狀態）——但片段導航不換文件，閱讀模式還開著，圖示卻
+  // 像是關了（真 Chromium 實測：維基頁點註腳後 badge 從 "✓" 變 ""、data-jread-active 仍在）。
+  // 背景那邊分不出兩種導航（沒有前一個網址可比），由這邊在 hashchange 時補送；隔 400ms 再送一次，
+  // 蓋掉「訊息比 loading 事件先到」的順序
+  window.addEventListener('hashchange', () => {
+    if (!NS.state.active) return;
+    const resend = () => { if (NS.state.active) safeSendMessage({ type: NS.MSG.SET_ACTIVE_ICON, payload: { active: true } }); };
+    resend();
+    setTimeout(resend, 400);
+  });
 
   function installSpaNavigationWatch() {
     if (_spaInstalled) return;

@@ -116,8 +116,14 @@
     if (e === 'NOT_FOUND') return 'drop';
     const s = Number(r.status) || 0;
     if (s === 408) return 'stop';
+    // v3.28.3（review 2026-12-26 R8-03）：沒有 HTTP 狀態、又不是上面那幾種連線類錯誤＝請求根本沒送出去
+    // （popup-core 的參數檢查擋下，NO_ID / NO_PROGRESS / EMPTY…），重送幾次結果都一樣 → 丟棄。原本歸成
+    // 「稍後重試」，那一筆永遠留在佇列
+    if (!s) return 'drop';
     return s >= 400 && s < 500 ? 'drop' : 'skip';
   }
+  // 伺服器一直回 5xx 的那一筆最多留多久（從第一次被拒絕起算）。超過就丟棄並走「有 N 項無法同步」提示
+  const REFUSED_MAX_MS = 3 * 24 * 60 * 60 * 1000;
   // 使用者主動做的動作排進佇列時的提示：在原本的完成文字後面說明還沒同步
   function queuedText(done) { return _t('{done}（連線後自動同步）', { done }); }
   const isLocalId = (id) => String(id == null ? '' : id).startsWith(LOCAL_PREFIX);
@@ -145,6 +151,10 @@
     let loaded = false;
     let stopped = false;
     const held = new Map(); // 正在直接送的 key → 幾筆（補送先不碰，免得舊值蓋掉新值）
+    // v3.28.3（review 2026-12-26 R8-01）：這一頁排進來、還沒確定寫進 storage 的動作。別頁的整包資料進來時
+    // 這幾筆要留著（見 adopt），不然剛排的動作會被別頁稍早那次寫入換掉
+    const unlanded = new Set();
+    const replaced = new Map(); // 合併後的動作 → 被它取代的舊動作（存不進本機時放回去，R8-05）
     const handlers = new Set();
     const undo = [];
 
@@ -175,19 +185,40 @@
       const before = ids;
       ops = okShape ? v.ops : [];
       ids = (okShape && v.ids) || {};
+      // 這一頁還沒落地的動作併回去（同 key 照 mergeOp，不同 key 聯集），並再寫一次讓 storage 兩邊的都有
+      let kept = 0;
+      for (const u of Array.from(unlanded)) {
+        if (ops.some((x) => x.rev === u.rev)) continue;
+        const other = ops.find((x) => x.key === u.key && x.account === u.account);
+        const merged = Object.assign(mergeOp(other, u), { rev: u.rev });
+        unlanded.delete(u);
+        unlanded.add(merged);
+        ops = ops.filter((x) => x !== other).concat(merged);
+        kept++;
+      }
+      if (kept) save();
       return Object.keys(ids).filter((k) => !before[k]);
     }
     function save() {
       rev++;
+      const riding = Array.from(unlanded);
+      const landed = (ok) => { if (ok) for (const u of riding) { unlanded.delete(u); replaced.delete(u); } return ok; };
       try {
-        return Promise.resolve(storage.set({ [KEY]: { v: VERSION, by: me, ops, ids } })).then(() => true, () => false);
+        return Promise.resolve(storage.set({ [KEY]: { v: VERSION, by: me, ops, ids } })).then(() => landed(true), () => false);
       } catch (_) { return Promise.resolve(false); }
     }
-    async function reload() {
-      const at = rev;
+    // force＝不管讀的期間本機有沒有改過都採用（還沒落地的動作由 adopt 併回去）。頁面回到前景、從 bfcache
+    // 還原時用：被凍結的頁面收不到 storage 的變更通知，手上那份可能是離開前的舊資料
+    async function reload(force) {
       let v = null;
-      try { const got = await storage.get(KEY); v = got && got[KEY]; } catch (_) { return; }
-      if (rev !== at || (v && v.by === me)) return; // 讀的期間又改過 / 就是自己寫的那份
+      for (let i = 0; ; i++) {
+        const at = rev;
+        try { const got = await storage.get(KEY); v = got && got[KEY]; } catch (_) { return; }
+        if (rev === at) break;
+        // 讀的期間本機又改過：讀到的可能是那次寫入之前的樣子，採用會把剛落地的動作從手上換掉。force 時重讀
+        if (!force || i >= 2) return;
+      }
+      if (v && v.by === me) return; // 就是自己寫的那份
       tellRenames(adopt(v));
     }
     function tellRenames(locals) {
@@ -210,21 +241,32 @@
       const old = ops.find((x) => x.key === op.key && x.account === op.account);
       const merged = Object.assign(mergeOp(old, op), { rev: me + ':' + (++rev) });
       ops = ops.filter((x) => x !== old).concat(merged);
+      if (old) { unlanded.delete(old); replaced.set(merged, old); replaced.delete(old); }
+      unlanded.add(merged);
       return merged;
     }
-    const removeOp = (op) => { ops = ops.filter((x) => !(x.key === op.key && x.account === op.account && x.rev === op.rev)); };
+    const removeOp = (op) => {
+      ops = ops.filter((x) => !(x.key === op.key && x.account === op.account && x.rev === op.rev));
+      for (const u of Array.from(unlanded)) if (u.rev === op.rev) { unlanded.delete(u); replaced.delete(u); }
+    };
+    // 存不進本機時的回滾：拿掉這次排的，被它取代的那筆（更早排好、已經在 storage 裡的）放回去（R8-05）
+    const rollback = (op) => {
+      const old = replaced.get(op);
+      removeOp(op);
+      if (old && !ops.some((x) => x.key === old.key && x.account === old.account)) ops = ops.concat(old);
+    };
 
     // ---- 排進佇列 ----
     // storage.set 在這個函式被呼叫的同一拍就送出去（閱讀進度多半在頁面收掉的當下寫，等不到 await 之後）
-    function enqueue(list) {
+    function enqueue(list, quiet) {
       const added = list.map((op) => put(Object.assign({ account, t: now() }, op)));
       const saved = loaded ? save() : ready.then(() => true);
       return saved.then(async (ok) => {
         if (!ok) {
-          for (const op of added) { removeOp(op); dlog('排入失敗（存不進本機）', op, null, 'error'); }
+          for (const op of added) { rollback(op); dlog('排入失敗（存不進本機）', op, null, 'error'); }
           return { ok: false, error: 'STORAGE' };
         }
-        for (const op of added) dlog('排入', op, { offline: offline() });
+        if (!quiet) for (const op of added) dlog('排入', op, { offline: offline() });
         for (const op of list) await patchCaches(op);
         scheduleRetry();
         return { ok: true, queued: true };
@@ -251,6 +293,7 @@
     // 「後者蓋前者」的動作（搬資料夾、進度、刪重點）：能送就直接送，送不到才排
     function coalesced(op, direct) {
       if (offline()) return enqueue([op]);
+      if (op.kind === 'progress' && op.auto) return queuedFirst(op, direct);
       const at = ops.filter((x) => x.key === op.key && x.account === account).map((x) => x.rev);
       held.set(op.key, (held.get(op.key) || 0) + 1);
       let p;
@@ -264,6 +307,30 @@
           return r;
         }
         return unreachable(r) ? enqueue([op]) : r;
+      });
+    }
+
+    // v3.28.3（review 2026-12-26 R8-04）：自動寫回的閱讀進度先排進佇列（同一拍落 storage）再直接送，送到了
+    // 才拿掉。這種寫入多半發生在頁面收掉的當下：裝置有網路但伺服器連不上時，直接送的請求在頁面消失後才
+    // 失敗、失敗後「改排佇列」那一步不會再執行，這次進度就兩邊都沒有
+    function queuedFirst(op, direct) {
+      const q = enqueue([op], true);
+      const mine = ops.find((x) => x.key === op.key && x.account === account);
+      const at = mine && mine.rev;
+      held.set(op.key, (held.get(op.key) || 0) + 1);
+      let p;
+      try { p = Promise.resolve(direct()); } catch (_) { p = Promise.resolve(null); }
+      return p.catch(() => null).then((r) => {
+        const n = held.get(op.key) - 1;
+        if (n > 0) held.set(op.key, n); else held.delete(op.key);
+        if (unreachable(r)) { dlog('排入', op, { offline: false }); return q; }
+        // 送到了，或伺服器明確拒絕：那一筆不用留（期間又改過的 rev 不同，留著）
+        return q.then(() => {
+          const before = ops.length;
+          ops = ops.filter((x) => !(x.key === op.key && x.account === account && x.rev === at));
+          if (ops.length !== before) save();
+          return r;
+        });
       });
     }
 
@@ -368,7 +435,9 @@
     async function reading(orig, a, finish) {
       await ready;
       if (!mineOps().length) return orig(a);
-      if (!offline()) await Promise.race([flush(), new Promise((res) => setTimeout(res, READ_WAIT_MS))]);
+      // v3.28.8（review 2026-12-26 R8-06）：上一輪補送剛連不上（fails > 0，重試計時器已經排著）就不等。
+      // 原本伺服器連不上的期間，清單每次載入、離線預載逐篇、貼網址的輪詢都先多等最多 READ_WAIT_MS
+      if (!offline() && !fails) await Promise.race([flush(), new Promise((res) => setTimeout(res, READ_WAIT_MS))]);
       const before = mineOps();
       const r = await orig(a);
       if (!r || !r.ok) return r;
@@ -520,10 +589,21 @@
         const v = verdict(r);
         // 連續失敗只記第一次（重試最久每分鐘一次，全記會把別的記錄擠掉）
         if (v === 'stop') { if (!fails) dlog('補送中斷，稍後重試', op, why(r), 'warn'); fails++; refused = 0; break; }
-        if (v === 'skip') { refused++; if (!fails) dlog('伺服器暫時拒絕，稍後重試', op, why(r), 'warn'); if (live.cancel) { removeOp(live); await save(); } continue; }
+        let gaveUp = false;
+        if (v === 'skip') {
+          // R8-03：同一筆被伺服器拒絕超過 REFUSED_MAX_MS 就不再留（不然永遠每分鐘重送一次、使用者也不知道）
+          if (Number.isFinite(live.refusedAt) && now() - live.refusedAt > REFUSED_MAX_MS) gaveUp = true;
+          else {
+            refused++;
+            if (!fails) dlog('伺服器暫時拒絕，稍後重試', op, why(r), 'warn');
+            if (live.cancel) { removeOp(live); await save(); }
+            else if (!Number.isFinite(live.refusedAt)) { live.refusedAt = now(); await save(); }
+            continue;
+          }
+        }
         fails = 0;
         removeOp(op); // 送出途中又改過（rev 不同）的留著，下一圈再送
-        if (v === 'ok') { sent++; dlog(r.skipped ? '不送（別台之後讀過）' : '已送出', op, { waited: now() - op.t }); await settled(op, live, r); }
+        if (v === 'ok' && !gaveUp) { sent++; dlog(r.skipped ? '不送（別台之後讀過）' : '已送出', op, { waited: now() - op.t }); await settled(op, live, r); }
         else { dropped++; dlog('送不成，丟棄', op, why(r), 'error'); if (op.kind === 'hladd') emit({ type: 'hl-rejected', local: op.local, doc: op.doc }); }
         await save();
       }
@@ -534,7 +614,14 @@
     }
 
     // ---- 觸發時機 ----
-    const kick = () => { fails = 0; if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } if (!(win.document && win.document.hidden)) flush(); };
+    // R8-01：先重讀 storage 再補送——flush 只在「自己手上有動作、而且有網路」時才會重讀，手上那份過期
+    // （bfcache 還原、背景分頁漏接變更通知）時下一次排入會把別頁排的動作整包蓋掉
+    const kick = () => {
+      fails = 0;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      const hidden = !!(win.document && win.document.hidden);
+      ready.then(() => reload(true)).then(() => { if (!hidden && !stopped) flush(); }, () => {});
+    };
     const listen = (target, type) => {
       if (!target || typeof target.addEventListener !== 'function') return;
       target.addEventListener(type, kick);
@@ -542,6 +629,7 @@
     };
     listen(win, 'online');
     listen(win, 'focus');
+    listen(win, 'pageshow');
     listen(win.document, 'visibilitychange');
     const ev = global.browser && global.browser.storage && global.browser.storage.onChanged;
     if (ev && typeof ev.addListener === 'function') {

@@ -945,7 +945,9 @@
   //     HTTP；validateReadwiseToken 沒有 429 分類——都是收斂前的既有行為，刻意不統一）
   // 回 { result }（已分類的錯誤，呼叫端直接 return）或 { res }（交給呼叫端判讀）。
   // rateLimitResult 是 function declaration（定義在下方），hoist 後可用。
-  async function readwiseRequest({ token, fetchImpl, precheck, url, method, body, rawBody, keepalive, timeoutMs, defaultTimeoutMs, classify, headers, log } = {}) {
+  // okStatuses（v3.28.8，review 2026-12-26 R10-06）：呼叫端宣告哪些非 2xx 狀態是預期中的結果（刪除已經不在的
+  // 文件回 404），這些不記成 error——除錯記錄在「詳細記錄」關閉時仍收所有 error，會留下誤導的紅字
+  async function readwiseRequest({ token, fetchImpl, precheck, url, method, body, rawBody, keepalive, timeoutMs, defaultTimeoutMs, classify, headers, log, okStatuses } = {}) {
     const f = fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
     if (!f) return { result: { ok: false, error: 'NO_FETCH' } };
     if (!token || typeof token !== 'string' || !token.trim()) {
@@ -991,7 +993,7 @@
       note({ ok: false, error: 'NETWORK' });
       return { result: { ok: false, error: 'NETWORK', message: String(networkErr && networkErr.message || networkErr) } };
     }
-    note(res.ok ? { ok: true, status: res.status } : {
+    note((res.ok || (Array.isArray(okStatuses) && okStatuses.indexOf(res.status) !== -1)) ? { ok: true, status: res.status } : {
       ok: false, status: res.status,
       error: res.status === 401 || res.status === 403 ? 'AUTH' : res.status === 429 ? 'RATE_LIMIT' : res.status === 404 ? 'NOT_FOUND' : 'HTTP'
     });
@@ -1878,6 +1880,7 @@
   async function deleteReaderDocument({ token, base, id, fetchImpl, timeoutMs } = {}) {
     const r = await readwiseRequest({
       token, fetchImpl, timeoutMs, defaultTimeoutMs: READ_FETCH_TIMEOUT_MS,
+      okStatuses: [404],
       precheck: () => (!id || typeof id !== 'string' || !id.trim()) ? { ok: false, error: 'NO_ID' } : null,
       url: () => `${apiUrl(base, '/api/v3/delete/')}${encodeURIComponent(id.trim())}/`,
       method: 'DELETE'
@@ -2637,7 +2640,17 @@
     const b = consentBrowser(root);
     if (!b || typeof root.fetch !== 'function' || root.__jreadConsentGate) return false;
     let cached = null;
-    const getState = () => (cached || (cached = readDataConsentState(root)));
+    // v3.28.8（review 2026-12-26 R10-08）：permissions.getAll() 丟例外的那一次不快取（結果仍當成沒同意、
+    // 這次請求照擋），下一次請求重查——原本會一直擋到下一次 permissions 事件
+    const getState = () => {
+      if (cached) return cached;
+      let failed = false;
+      const p = Promise.resolve().then(() => b.permissions.getAll())
+        .then(dataConsentState, () => { failed = true; return 'missing'; });
+      cached = p;
+      p.then(() => { if (failed && cached === p) cached = null; });
+      return p;
+    };
     const reset = () => { cached = null; };
     try { b.permissions.onAdded.addListener(reset); b.permissions.onRemoved.addListener(reset); } catch (_e) { /* 沒有事件就每次重讀 */ cached = null; }
     let selfOrigin = '';

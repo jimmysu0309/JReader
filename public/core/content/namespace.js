@@ -48,8 +48,19 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
   // 不看網址，自架在任何網域都適用。不建立 window.__JRead，後面依賴它的模組都不會啟動
   if (isJReadWebHostPage(document) && !globalThis.__jreadHost) return;
 
+  // v3.28.7（review 2026-12-26 R6b-06）：CJK 字的單一定義。舊範圍（假名整段含長音符、
+  // 擴充 A、基本區、諺文音節）原樣保留，再加上 Unicode script 屬性涵蓋的部分：擴充 B
+  // 以後的漢字、相容表意文字、部首、注音、半形片假名、諺文字母。只增不減——舊範圍裡
+  // 算 2 的字一個都沒有變成 1
+  const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
+  // 只在「顯示寬度」上算寬的部分（clampLongTitle 用）：CJK 符號與標點、全形英數與標點等。
+  // 不進 CJK_CHAR_RE——字數門檻不該被標點撐過
+  const CJK_WIDE_EXTRA_RE = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+
   window.__JRead = {
-    version: browser.runtime.getManifest().version,
+    // v3.28.8（review 2026-12-26 R6b-09）：改成取用時才讀。沒有任何地方讀這個欄位，原本卻讓
+    // namespace 初始化依賴 getManifest()——context 失效時那一行丟例外，整個 __JRead 建不起來
+    get version() { try { return browser.runtime.getManifest().version; } catch (_) { return ''; } },
 
     // 閱讀模式狀態
     state: {
@@ -211,7 +222,9 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     clampLongTitle(title) {
       const t = (title || '').replace(/\s+/g, ' ').trim();
       const MAX = 120;
-      const wide = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+      // v3.28.7（R6b-06）：「寬字」＝表意字（NS.CJK_CHAR_RE，與 cjkWeightedLen 同一份）
+      // 加上只在顯示寬度上算寬的全形符號與標點（CJK_WIDE_EXTRA_RE）
+      const wide = { test: (ch) => CJK_CHAR_RE.test(ch) || CJK_WIDE_EXTRA_RE.test(ch) };
       const chars = Array.from(t);
       let width = 0;
       let keep = chars.length;
@@ -263,10 +276,14 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     // （漢字 + 擴充 A + 假名 + 諺文）權重 2、其餘權重 1。
     // 注意：cleaner titleTextWeight 是另一套「權重 3 + 門檻 5」的短標題判定
     // （v0.8.142 校準），語意不同、刻意不合併。
+    // v3.28.7（review 2026-12-26 R6b-06）：「什麼算 CJK 字」只有 CJK_CHAR_RE 一份
+    //（clampLongTitle 的寬字、cleaner 的 titleTextWeight 都用它）。原本的範圍漏掉
+    // 擴充 B 以後的漢字（𠮷）、相容表意文字、注音、半形片假名——都只算 1。
+    // 全形標點與 emoji 仍算 1：不該讓標點把一段字撐過門檻。
+    CJK_CHAR_RE,
     cjkWeightedLen(str) {
-      const RE = /[㐀-䶿一-鿿぀-ヿ가-힯]/;
       let w = 0;
-      for (const ch of (str || '')) w += RE.test(ch) ? 2 : 1;
+      for (const ch of (str || '')) w += CJK_CHAR_RE.test(ch) ? 2 : 1;
       return w;
     },
 
@@ -409,7 +426,9 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
         const op = parseFloat(cs.opacity);
         if (!Number.isNaN(op) && op < 0.05) return true;
       }
-      if (s.srOnly && cs.position === 'absolute' && cs.overflow === 'hidden' &&
+      // v3.28.7（R6b-06／R6b-07）：新式 sr-only 寫 overflow: clip，同檔另外三處
+      //（isAspectPlaceholderFrame、findBgFacadeFrame、findVideoPlayerRoots）早就兩個都認
+      if (s.srOnly && cs.position === 'absolute' && (cs.overflow === 'hidden' || cs.overflow === 'clip') &&
           parseFloat(cs.width) <= 1 && parseFloat(cs.height) <= 1) return true;
       return false;
     },
@@ -449,14 +468,21 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
         (o.skipTagRe && o.skipTagRe.test(node.tagName)) ||
         (o.skipJreadHidden && node.dataset && node.dataset.jreadHidden === '1') ||
         NSref.isSiteHidden(node, signals, o.win);
+      // v3.28.7（R2-07）：maxElements＝走訪的元素數上限（防巨大子樹）。超過就停，並把
+      // o.capped 設成 true 讓呼叫端知道結果不完整（呼叫端每次傳新的 opts 物件）
+      const cap = o.maxElements > 0 ? o.maxElements : 0;
+      let visited = 0;
+      let stop = false;
       const walk = (node) => {
         for (const c of node.childNodes) {
+          if (stop) return false;
           if (c.nodeType === 3) {
             if (any) { if (/\S/.test(c.textContent)) return true; }
             else out += c.textContent + sep;
             continue;
           }
           if (c.nodeType !== 1 || skip(c)) continue;
+          if (cap && ++visited > cap) { stop = true; o.capped = true; return false; }
           if (walk(c)) return true;
         }
         return false;
@@ -1103,6 +1129,25 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     // <picture>（在 prune keep-list 內）殘留；裸 img 標 img。figcaption 不在標記範圍
     // → 圖說保留。與 markLeadingBylineForExport 共用 data-jread-rw-strip 標記、由
     // 同一段 clone 移除邏輯處理。
+    // 一張圖的身分鍵：pathname＋query 裡指出「是哪張圖」的參數；尺寸、品質、格式、簽章類的參數不算
+    //（同一張圖的不同尺寸變體要算同一張）。指出是哪張圖的參數＝
+    //   - 值長得像網址或路徑（http(s):// 開頭、/ 開頭、或帶圖片副檔名）：/_next/image?url=%2Fphotos%2Fa.jpg
+    //   - 或名字是「來源」類（id / url / src / u / image / img / file / path / photo / pic / media / asset）
+    // 不是 http(s) 可解析的網址、data: / blob: 回 null
+    imageIdentityKey(raw, base) {
+      if (!raw || typeof raw !== 'string') return null;
+      const s = raw.trim();
+      if (!s || /^data:/i.test(s) || /^blob:/i.test(s)) return null;
+      let u;
+      try { u = new URL(s, base || undefined); } catch (_) { return null; }
+      const ids = [];
+      u.searchParams.forEach((v, k) => {
+        const urlLike = /^(https?:)?\/\//i.test(v) || v.charAt(0) === '/' || /\.(jpe?g|png|webp|gif|avif|svg|bmp|heic)($|[?#&])/i.test(v);
+        if (urlLike || /^(id|url|src|u|image|img|file|path|photo|pic|media|asset)$/i.test(k)) ids.push(k.toLowerCase() + '=' + v);
+      });
+      return ids.length ? u.pathname + '?' + ids.sort().join('&') : u.pathname;
+    },
+
     markHeroImageForExport(rootEl) {
       const marked = [];
       if (!rootEl || !rootEl.querySelectorAll) return marked;
@@ -1112,12 +1157,10 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
         || (typeof location !== 'undefined' ? location.href : '');
       const hero = NS && NS.findLeadingHeroImage ? NS.findLeadingHeroImage(rootEl, base) : null;
       if (!hero || !hero.url) return marked;
-      const pathOf = (raw) => {
-        if (!raw || typeof raw !== 'string') return null;
-        const s = raw.trim();
-        if (!s || /^data:/i.test(s) || /^blob:/i.test(s)) return null;
-        try { return new URL(s, base).pathname; } catch (_) { return null; }
-      };
+      // v3.28.4（review 2026-12-26 R6b-01）：比對鍵＝pathname＋「決定是哪張圖」的 query 參數。原本只比 pathname，
+      // 前提是「pathname 含檔名」——圖片最佳化端點（/_next/image?url=…、image.php?id=…）全站每張圖的 pathname
+      // 都一樣，內文圖全被當成主圖副本剝掉，收件端只剩主圖
+      const pathOf = (raw) => (NS && NS.imageIdentityKey ? NS.imageIdentityKey(raw, base) : null);
       const heroPath = pathOf(hero.url);
       if (!heroPath) return marked;
       // img 的所有 candidate URL（src + currentSrc + srcset 各 entry）任一 pathname
@@ -1308,7 +1351,9 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
       const dm = s.match(dateRe);
       if (dm && dm.index >= 2) s = s.slice(0, dm.index);
       // 名字後面空格接一串數字（聲望、讚數、留言數）→ 切掉
-      const nm = s.match(/\s[\d.,]+(?:[kKmM萬千])?(?:\s|$)/);
+      // v3.28.8（review 2026-12-26 R6b-05）：這串至少要有一個數字——原本單獨一個逗號或句點也算，
+      // 「Amy Lewis , Bob Chen」（站方在名字與逗號之間留空白）會把共同作者切掉
+      const nm = s.match(/\s(?=[\d.,]*\d)[\d.,]+(?:[kKmM萬千])?(?:\s|$)/);
       if (nm && nm.index >= 2) s = s.slice(0, nm.index);
       s = s.replace(/[\s,，、;；:：|｜/／·•–—-]+$/, '').replace(/^[\s,，、;；:：|｜/／·•–—-]+/, '').trim();
       return s.length > 160 ? '' : s; // 多位作者串起來可能超過 80 字
@@ -1619,11 +1664,12 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     // 解包目標取 proxy 自己宣告的 `src` query param——embedly 契約它就是「可直接
     // iframe 嵌入」的 URL，非我們自行拼裝；缺 src param 或非 http(s) 時保守不動。
     // 只在匯出 clone 上呼叫（buildCleanHtml），不動 live reader 的 embedly 顯示。
-    unwrapEmbedProxyIframes(rootEl) {
+    unwrapEmbedProxyIframes(rootEl, baseUrl) {
       if (!rootEl || !rootEl.querySelectorAll) return;
+      const base = window.__JRead.exportBaseUrl(rootEl, baseUrl);
       for (const f of rootEl.querySelectorAll('iframe[src]')) {
         let u;
-        try { u = new URL(f.getAttribute('src')); } catch (_) { continue; }
+        try { u = new URL(f.getAttribute('src'), base); } catch (_) { continue; }
         const host = u.hostname.toLowerCase();
         if (host !== 'embedly.com' && !host.endsWith('.embedly.com')) continue;
         if (!/\/widgets\/media\.html$/.test(u.pathname)) continue;
@@ -1727,6 +1773,19 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
       return null;
     },
 
+    // v3.28.4（review 2026-12-26 R6b-03）：匯出 clone 上解析 iframe src 用的 base。iframe 的 src 讀屬性原值，
+    // 協定相對（//www.youtube.com/embed/ID，舊版嵌入碼與不少 CMS 仍這樣輸出）沒有 base 會解析失敗——
+    // 影片轉縮圖、embedly 解包都直接跳過，而這兩步排在 absolutizeResourceUrls 之前，收件端整顆影片消失
+    exportBaseUrl(rootEl, given) {
+      if (given) return given;
+      const doc = rootEl && rootEl.ownerDocument;
+      const win = doc && doc.defaultView;
+      return (doc && doc.baseURI && doc.baseURI !== 'about:blank' && doc.baseURI)
+        || (win && win.location && win.location.href)
+        || (typeof location !== 'undefined' ? location.href : undefined)
+        || undefined;
+    },
+
     // v1.7.3：影片 embed iframe → 可點縮圖連結（翻譯頁匯出限定，呼叫端 gate）。
     // 動機：翻譯頁送 Readwise 走 should_clean_html=false（v0.8.138 gate，護譯文
     // 逐字），Readwise Reader 對「原樣 HTML」的前端 render 會剝掉**所有** iframe
@@ -1738,11 +1797,12 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     // 形態是「縮圖 + 連結」（img / a 是 raw 模式必 render 的基本元素）。YouTube
     // 家族縮圖可由 video id 組出（i.ytimg.com 公開縮圖端點）；其他平台（vimeo 等）
     // 縮圖需打 API，保守不動、留待實案再擴充。
-    replaceVideoEmbedsForRawHtml(rootEl) {
+    replaceVideoEmbedsForRawHtml(rootEl, baseUrl) {
       if (!rootEl || !rootEl.querySelectorAll) return;
+      const base = window.__JRead.exportBaseUrl(rootEl, baseUrl);
       for (const f of Array.from(rootEl.querySelectorAll('iframe[src]'))) {
         let u;
-        try { u = new URL(f.getAttribute('src')); } catch (_) { continue; }
+        try { u = new URL(f.getAttribute('src'), base); } catch (_) { continue; }
         const host = u.hostname.toLowerCase();
         let videoId = null;
         const isYtHost = host === 'youtube.com' || host.endsWith('.youtube.com')
@@ -2137,6 +2197,13 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     isEditableTarget(el) {
       if (!el) return false;
       if (el.tagName === 'BUTTON') return true;
+      // v3.28.6（review 2026-12-26 R4-05）：空白鍵、方向鍵在這些元素上有自己的原生行為，一樣讓出去——
+      // 有控制列的 <video>／<audio>（空白鍵播放／暫停、左右鍵快轉）、<summary>（空白鍵展開／收合）、
+      // role="button"（空白鍵觸發）。原本焦點在播放中的影片上按空白鍵想暫停，結果頁面往下捲、影片繼續播
+      const tag = el.tagName;
+      if ((tag === 'VIDEO' || tag === 'AUDIO') && el.hasAttribute && el.hasAttribute('controls')) return true;
+      if (tag === 'SUMMARY') return true;
+      if (el.getAttribute && el.getAttribute('role') === 'button') return true;
       return window.__JRead.isTextInputTarget(el);
     },
 
@@ -2343,7 +2410,7 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
           }
           if (root) {
             for (const p of root.querySelectorAll('p, li')) {
-              if ((p.textContent || '').trim().length >= 100) { root = null; break; }
+              if (window.__JRead.cjkWeightedLen((p.textContent || '').trim()) >= 100) { root = null; break; } // v3.28.7（R6b-08）：中文 50 字就是一段內文
             }
           }
           roots.set(vid, root);
