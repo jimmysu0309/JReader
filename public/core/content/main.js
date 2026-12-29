@@ -1653,6 +1653,17 @@
     };
   }
 
+  // v3.29.0：送出流程共用的抽取入口。YouTube 影片頁沒有主文，改由 youtube-save.js 合成
+  //（縮圖＋說明＋逐字稿，非同步）；其他頁面照舊走 extractReaderPayload。三條送出路徑
+  //（content 直送、EXTRACT_READER_HTML 訊息、分享面板）都經這裡，分流只寫一次
+  function isYouTubeSavePage() {
+    return !!(NS.youtubeSave && NS.youtubeSave.applies());
+  }
+  async function extractPayloadForSave(opts) {
+    if (isYouTubeSavePage()) return NS.youtubeSave.buildPayload(opts);
+    return extractReaderPayload(opts);
+  }
+
   // v0.8.108：編輯模式（手動移除雜訊段落，NS.editMode）的 reader-interaction
   // 暫停 / 還原。進編輯模式前暫停與它衝突的 interaction layer，退出時依當前
   // settings 重新裝回。這些 layer 的生命週期本就住在 main.js，故由 main.js 主導
@@ -1952,7 +1963,8 @@
 
     // 1. 確認閱讀模式啟動；未啟動先進入（enterReaderMode 是 async，回傳即代表
     //    cleaner / styler 跑完，不需 SW 軌那種輪詢 GET_READER_STATE）
-    if (!NS.state.active && !NS.state.cinemaActive) {
+    // v3.29.0：YouTube 影片頁不進閱讀模式（那裡是影院模式），直接抽影片資料
+    if (!NS.state.active && !NS.state.cinemaActive && !isYouTubeSavePage()) {
       const ok = await enterReaderMode();
       if (!ok) return;   // enterReaderMode 失敗時已自行彈「無法偵測主文」toast
     }
@@ -1969,7 +1981,7 @@
     }
 
     // 2. 抽 reader card payload（content 端直接呼叫，不經訊息往返）
-    const extracted = extractReaderPayload({ service: settings.storageService });
+    const extracted = await extractPayloadForSave({ service: settings.storageService });
     if (extracted && extracted.ok) {
       const p = extracted.payload || {};
       logSave('抽取完成', {
@@ -2051,6 +2063,11 @@
   async function extractForShare() {
     const wasActive = !!NS.state.active;
     try {
+      // v3.29.0：YouTube 影片頁走影片存法（不進閱讀模式、影院模式開著也能存）
+      if (isYouTubeSavePage()) {
+        const yt = await NS.youtubeSave.buildPayload({});
+        return yt && yt.ok ? { ok: true, payload: yt.payload } : { ok: false, reason: (yt && yt.reason) || 'NO_ARTICLE' };
+      }
       if (NS.state.cinemaActive) return { ok: false, reason: 'NOT_APPLICABLE_IN_CINEMA' };
       if (!wasActive) {
         const ok = await enterReaderMode({ silent: true });
@@ -2397,6 +2414,12 @@
     }
 
     if (msg.type === NS.MSG.EXTRACT_READER_HTML) {
+      // v3.29.0：YouTube 影片頁的抽取是非同步的（fetch 影片資料＋等逐字稿面板）
+      if (isYouTubeSavePage()) {
+        extractPayloadForSave({ service: msg.service })
+          .then((r) => sendResponse(r), () => sendResponse({ ok: false, reason: 'ERROR' }));
+        return true;
+      }
       sendResponse(extractReaderPayload({ service: msg.service }));
       return; // sync
     }

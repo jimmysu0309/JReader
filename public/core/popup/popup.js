@@ -1295,7 +1295,7 @@ async function refreshPopupForActiveTab() {
     // v3.4.9：沒開閱讀模式也露出（Jimmy 2026-11-25「將送到稍後閱讀的按鈕加入工具列選單」——
     // 原本只在閱讀模式中出現）；沒開時按下去交給頁面那條送出流程（自己進閱讀模式再送）
     readerActiveForSend = active;
-    readwiseBtn.hidden = cinemaActive || !(await hasActiveServiceCredentials());
+    readwiseBtn.hidden = !(await hasActiveServiceCredentials());
     if (!readwiseBtn.hidden) await updateSendButtonLabel();
   } catch (_) {
     // content script 未注入（禁注入頁 / 尚未載入）= reader mode 必為 off，

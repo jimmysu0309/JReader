@@ -764,7 +764,9 @@
   function youtubeMenuItems() {
     return [
       { id: 'yt-cinema', icon: 'screen', label: cinemaIsOn() ? _t('關閉影院模式') : _t('啟動影院模式'), action: toggleYtCinema },
-      { id: 'yt-borderless', icon: 'expand', label: borderlessIsOn() ? _t('關閉無邊模式') : _t('啟動無邊模式'), action: toggleYtBorderless }
+      { id: 'yt-borderless', icon: 'expand', label: borderlessIsOn() ? _t('關閉無邊模式') : _t('啟動無邊模式'), action: toggleYtBorderless },
+      // v3.29.0：存 YouTube 影片（縮圖＋說明＋逐字稿，content/youtube-save.js）
+      { id: 'save', icon: 'send', label: _t('送到 {service}', { service: serviceLabelText }), action: sendToService }
     ];
   }
 

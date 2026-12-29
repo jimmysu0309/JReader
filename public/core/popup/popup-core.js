@@ -38,6 +38,7 @@
     'content/floating-icon.js',
     'content/cinema-mode.js',
     'content/youtube-borderless.js',
+    'content/youtube-save.js',
     'content/x-thread.js',
     'content/fb-post.js',
     'content/detector.js',
@@ -352,7 +353,18 @@
     return (han / total >= 0.15 && kana / total < 0.05) ? 'zh-TW' : '';
   }
 
-  function buildReadwisePayload({ url, html, title, imageUrl, author, publishedDate, summary, isTranslated, text } = {}) {
+  // v3.29.0：payload.tags → 乾淨的字串陣列（去空白、去空值、去重複）。Readwise / JReader 共用
+  function cleanTags(tags) {
+    if (!Array.isArray(tags)) return [];
+    const out = [];
+    for (const t of tags) {
+      const s = typeof t === 'string' ? t.trim() : '';
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out;
+  }
+
+  function buildReadwisePayload({ url, html, title, imageUrl, author, publishedDate, summary, isTranslated, text, tags } = {}) {
     if (!url || typeof url !== 'string') {
       throw new Error('buildReadwisePayload: url 必填'); // i18n-ignore：開發者錯誤
     }
@@ -426,6 +438,9 @@
     // 其他頁面用主文純文字判斷，判不出來不帶欄位（維持自動偵測）。
     const language = isTranslated ? 'zh-TW' : detectHanLanguage(text);
     if (language) body.language = language;
+    // v3.29.0：標籤（目前只有存 YouTube 影片會帶 ['YouTube']，content/youtube-save.js）
+    const tagList = cleanTags(tags);
+    if (tagList.length) body.tags = tagList;
     return body;
   }
 
@@ -1062,7 +1077,7 @@
   // 回應：201 新建 / 200 已存在（同 Readwise，existsOn200）/ 400 INVALID_PAYLOAD /
   // 401·403 AUTH / 413 HTTP（TOO_LARGE）/ 429 RATE_LIMIT。
   const JREADER_SAVE_SOURCE = 'jread-extension';
-  function buildJReaderPayload({ url, html, title, imageUrl, author, publishedDate, summary, isTranslated, text } = {}) {
+  function buildJReaderPayload({ url, html, title, imageUrl, author, publishedDate, summary, isTranslated, text, tags } = {}) {
     if (!url || typeof url !== 'string') {
       throw new Error('buildJReaderPayload: url 必填'); // i18n-ignore：開發者錯誤
     }
@@ -1078,6 +1093,8 @@
     const language = isTranslated ? 'zh-TW' : detectHanLanguage(text);
     if (language) body.language = language;
     if (isTranslated) body.is_translated = true;
+    const tagList = cleanTags(tags); // v3.29.0
+    if (tagList.length) body.tags = tagList;
     body.source = JREADER_SAVE_SOURCE;
     return body;
   }
@@ -2179,6 +2196,21 @@
       const res = await saveToJReader({ token: c.token, base: c.base, payload: body, fetchImpl, timeoutMs, log: false });
       jlog('POST JReader 回應', { ok: !!res.ok, status: res.status, error: res.error, ms: Date.now() - sendT0 },
         res.ok ? 'info' : 'error');
+      // v3.29.1：這個網址已經存過、而這次的內容該取代舊的（payload.replaceExisting，目前只有 YouTube 影片：
+      // 舊文章多半是從 Readwise 匯入的佔位文字）→ 再送一次帶 replace。分兩次送、第二次不帶 tags 改帶
+      // add_tags：tags 在伺服器是整組換掉，會洗掉使用者自己加的標籤；不認得 add_tags 的舊伺服器只是
+      // 沒補到標籤。伺服器換內容前會把舊的存成上一版，文章資訊的版本紀錄可以復原
+      if (res.ok && res.status === 200 && res.data && res.data.existed && !res.data.replaced && payload && payload.replaceExisting) {
+        const again = Object.assign({}, body, { replace: true });
+        delete again.tags;
+        if (body.tags) again.add_tags = body.tags;
+        const t1 = Date.now();
+        const res2 = await saveToJReader({ token: c.token, base: c.base, payload: again, fetchImpl, timeoutMs, log: false });
+        jlog('POST JReader（取代舊內容）回應', { ok: !!res2.ok, status: res2.status, error: res2.error, ms: Date.now() - t1 },
+          res2.ok ? 'info' : 'error');
+        if (res2.ok && res2.data && res2.data.replaced) res2.replaced = true;
+        return res2;
+      }
       return res;
     }
     if (noReaderCreds(service, c)) return { ok: false, error: 'NO_CREDENTIALS' };
@@ -2187,6 +2219,9 @@
     // 圖在 reader 端會被導成 1×1（見 inlineRawHtmlImages 註解）。非翻譯頁不做：
     // 那條走 Readwise 自家 imgproxy，內嵌只會白白撐大 payload。
     let sendPayload = payload || {};
+    // v3.29.0：YouTube 影片送 Readwise 只送網址——Reader 自己會存成影片文件（內嵌播放器＋
+    // 同步逐字稿），帶 html 反而變成一篇靜態文章。標題、作者、摘要、標籤照帶
+    if (sendPayload.urlOnlyForReadwise) sendPayload = Object.assign({}, sendPayload, { html: '' });
     let inlineInfo = null;
     if (sendPayload.isTranslated && sendPayload.html) {
       const t0 = Date.now();
@@ -2423,6 +2458,7 @@
     const o = opts || {};
     const label = o.serviceLabel || 'Readwise Reader';
     if (result && result.ok) {
+      if (result.replaced) return { message: _t('已更新 {label} 裡的這篇', { label }), kind: 'success' }; // v3.29.1
       return {
         message: (o.existsOn200 && result.status === 200) ? _t('已存在於 {label}', { label }) : _t('已送到 {label}', { label }),
         kind: 'success'
