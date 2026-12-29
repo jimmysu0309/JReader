@@ -1312,6 +1312,12 @@
       ui.search.setAttribute('aria-label', aiMode ? _t('AI 搜尋') : _t('搜尋文章'));
       ui.search.enterKeyHint = aiMode ? 'send' : 'search';
     }
+    // v3.28.11：搜尋框有焦點時按 AI 鈕不讓它失焦（Jimmy 2026-12-29「從一般搜尋改為 AI 搜尋時，鍵盤會收起，
+    // 再打開時鍵盤位置就不正確。切換時請不要收起鍵盤」）。原本點按鈕→搜尋框失焦→click 裡再 focus()：iOS 把
+    // 鍵盤收起又叫出來，中間 focusout 讓 syncKeyboard 停止墊高、重設基準，重開後位置對不上。擋 mousedown 的
+    // 預設動作＝焦點不動、鍵盤不收（iOS 27 模擬器 Safari 實測：觸控補發的 mousedown 擋得住，搜尋框沒有 blur）。
+    // 搜尋框沒有焦點時不擋（鍵盤本來就沒開，照舊由 click 聚焦）
+    ui.ai.addEventListener('mousedown', (e) => { if (doc.activeElement === ui.search) e.preventDefault(); });
     ui.ai.addEventListener('click', () => {
       // 從一般搜尋切到 AI 搜尋：已經打的字帶過去（Jimmy 2026-12-05）。只帶進輸入框、不自動送出
       //（每問一次都花 AI 用量，按 Enter 才送）；切回一般搜尋照舊清空

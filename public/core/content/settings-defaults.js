@@ -170,12 +170,10 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     // ——三指輕點易誤觸、且懸浮 icon 已是觸控主入口）；true = 啟用辨識器。觸控裝置
     // 才有意義（桌面滑鼠 maxTouchPoints < 3 自然不裝）。
     threeFingerTap: false,
-    // v0.8.154：懸浮按鈕（頁面邊緣常駐按鈕）的透明度（0.1–1.0）。
-    // floatingIcon 啟用旗標本身是三態（未設過一律預設開，v0.8.158），由
-    // __JReadResolveFloatingIconEnabled 在讀取邊界解析，不放此固定值；
-    // 位置 floatingIconPos 為 runtime 拖移狀態，由 floating-icon.js 直讀 storage（v3.13.2 起 J 的位置
-    // floatingIconY 存本機設定 deviceSettings，見 DEVICE_SETTINGS_KEY）。
-    floatingIconOpacity: 0.7,
+    // 懸浮按鈕：floatingIcon 啟用旗標本身是三態（未設過一律預設開，v0.8.158），由
+    // __JReadResolveFloatingIconEnabled 在讀取邊界解析，不放此固定值；J 的位置 floatingIconY 存本機設定
+    // deviceSettings（v3.13.2，見 DEVICE_SETTINGS_KEY）。v3.7.0 前舊懸浮按鈕的 floatingIconOpacity（透明度）與
+    // floatingIconPos（拖移位置）v3.28.10 起不再是設定欄位：不讀、不寫、不匯出、設定橋不收
     // v0.8.156：懸浮按鈕尺寸。'small' = 視覺 16px / footprint 32px；'medium' = 視覺
     // 24px / footprint 40px（v0.8.166 新增、並改為**預設**，Jimmy 2026-06-23——原 small
     // 部分使用者覺得太小）；'large' = 視覺 32px / footprint 48px。content 端
@@ -408,12 +406,15 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
 
   // ─── 匯出 / 匯入設定（v3.4.0，Jimmy 2026-11-25）──────────────────────────
   // 設定頁「進階」分頁的兩顆按鈕。匯出 storage.sync 的偏好成 JSON 檔、匯入時寫回。
-  // 範圍：DEFAULT_SETTINGS 的欄位＋兩個不在預設表、但同屬偏好的欄位（懸浮按鈕三態開關、
-  // 拖移位置），一律排除憑證（CREDENTIAL_SETTINGS_KEYS：各服務 token、JReader 網址、
+  // 範圍：DEFAULT_SETTINGS 的欄位＋一個不在預設表、但同屬偏好的欄位（懸浮按鈕三態開關），
+  // 一律排除憑證（CREDENTIAL_SETTINGS_KEYS：各服務 token、JReader 網址、
   // Instapaper 帳號、Gemini key）——Jimmy 裁定檔案不含憑證，外流也不會洩漏，換電腦重填。
   // 匯出與匯入走同一份白名單（單一資料源），匯入時再逐欄驗型別，壞值略過不寫
   // v3.13.2：本機設定（字級、J 大小 / 位置）不在 sync；匯出時呼叫端把這台的字級、J 大小疊上去（見 options.js）
-  const SETTINGS_EXPORT_EXTRA_KEYS = ['floatingIcon', 'floatingIconPos'];
+  const SETTINGS_EXPORT_EXTRA_KEYS = ['floatingIcon'];
+  // v3.28.10：已退役的設定欄位（v3.7.0 前舊懸浮按鈕的拖移位置與透明度）。不匯出；舊匯出檔帶著它們是正常的，
+  // 匯入時安靜丟掉、不算進「略過 N 項無法套用的欄位」；回復預設時順手從同步儲存移除（options.js）
+  const RETIRED_SETTING_KEYS = Object.freeze(['floatingIconPos', 'floatingIconOpacity']);
   const SETTINGS_FILE_KIND = 'jread-settings';
   function isTransferableSettingKey(k) {
     if (CREDENTIAL_SETTINGS_KEYS.indexOf(k) !== -1) return false;
@@ -437,8 +438,8 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
   // 回消毒後的值；不合格回 undefined。規則：
   //   - JSON 化後不超過 SETTING_ITEM_MAX_BYTES（storage.sync 單項上限 8KB）
   //   - profiles 走 sanitizeProfiles、customShortcuts 走 shortcut-utils 的 sanitizeTable（逐項驗過）
-  //   - activeProfile：null 或字串；floatingIcon：布林；floatingIconPos：{ edge, offsetY }
-  //     （opts.allowNull：這兩個 runtime 欄位也收 null＝「沒設過」，匯出檔會有）
+  //   - activeProfile：null 或字串；floatingIcon：布林
+  //     （opts.allowNull：floatingIcon 也收 null＝「沒設過」，匯出檔會有）
   //   - 其餘照預設值的型別：數字要是有限值、陣列只留字串元素、物件／字串／布林同型別
   const SETTING_ITEM_MAX_BYTES = 8192;
   function utf8Bytes(str) {
@@ -462,11 +463,6 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     }
     if (k === 'activeProfile') return v === null || typeof v === 'string' ? v : undefined;
     if (k === 'floatingIcon') return typeof v === 'boolean' || (allowNull && v === null) ? v : undefined;
-    if (k === 'floatingIconPos') {
-      if (allowNull && v === null) return null;
-      return v && typeof v === 'object' && (v.edge === 'left' || v.edge === 'right') && typeof v.offsetY === 'number' && isFinite(v.offsetY)
-        ? { edge: v.edge, offsetY: v.offsetY } : undefined;
-    }
     if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) return undefined;
     // 數值範圍與列舉（SETTING_RANGES）：超界夾回、不在清單的丟掉
     const ranged = applySettingRange(k, v);
@@ -497,6 +493,7 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     const settings = {};
     const skipped = [];
     for (const k of Object.keys(obj.settings)) {
+      if (RETIRED_SETTING_KEYS.indexOf(k) !== -1) continue;
       const v = obj.settings[k];
       // review 2026-12-03 F-05：值過同一支消毒（cleanSettingValue，設定橋也用它）——設定檔清單、自訂快速鍵
       // 逐項驗過、陣列只留字串、單項超過 8KB 的略過（原本只驗型別；超過上限的一項會讓整批寫入失敗）
@@ -665,7 +662,6 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     spaceScrollRatio: { min: 0, max: 90 },
     positionMemoryDays: { min: 0, max: 7 },
     feedFontScale: { min: 80, max: 150 },
-    floatingIconOpacity: { min: 0, max: 1 },
     theme: { oneOf: THEME_NAMES },
     textJustify: { oneOf: TEXT_JUSTIFY_MODES },
     progressBarStyle: { oneOf: PROGRESS_BAR_STYLES },
@@ -727,7 +723,6 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     const device = {};
     if (has('fontSize')) device.fontSize = null;
     if (has('floatingIconSize')) device.floatingIconSize = null;
-    if (has('floatingIconPos')) device.floatingIconY = null;
     return { profileState, device: Object.keys(device).length ? device : null };
   }
 
@@ -966,7 +961,7 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
     'uiLanguage',
     'pagedMode', 'mouseRevealButtons', 'readerSummaryOpen', 'feedFontScale', 'feedTitleLines', 'feedSummaryLines', 'feedShowProgress', 'spaceScrollRatio', 'idleCursorHide', 'progressBarStyle',
     'positionMemoryDays', 'syncScrollOnExit',
-    'floatingIcon', 'floatingIconOpacity', 'floatingIconSize', 'floatingIconPos',
+    'floatingIcon', 'floatingIconSize',
     'blockPageShortcuts', 'customShortcuts',
     'profiles', 'activeProfile',
     // v3.13.2：本機設定（字級、J 大小 / 位置）。擴充存 storage.local、網頁版存它自己的 sync，橋負責互轉，
@@ -980,6 +975,7 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
   global.__JReadStripCredentialSettings = stripCredentialSettings;
   global.__JReadResetKeepSettingsKeys = RESET_KEEP_SETTINGS_KEYS;
   global.__JReadSettingsTransfer = SETTINGS_TRANSFER;
+  global.__JReadRetiredSettingKeys = RETIRED_SETTING_KEYS;
   global.__JReadResolveLegacyStorageService = resolveLegacyStorageService;
   global.__JReadResolveFloatingIconEnabled = resolveFloatingIconEnabled;
   global.__JReadFontStacks = FONT_STACKS;

@@ -2825,8 +2825,14 @@ html [${ARTICLE_ATTR}="1"] p:not([${INLINE_FLOW_P_ATTR}="1"]) {
    站方給 mark 的裝飾（coryd 是紅色底邊＋粗體＋左右內距）一併拿掉，外觀跟 JReader 文章頁
    （瀏覽器預設 mark）一致：只有黃底黑字。
    specificity：本規則 (0,4,1)，贏主題字色 (0,1,0)、COLOR_PRESERVE_NOT 繼承鏈 (0,2,n)
-   與主題連結色規則。 */
-[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) {
+   與主題連結色規則。
+   v3.28.11：公開分享頁不套（Jimmy 2026-12-29「分享文章時，只顯示我畫的重點，不顯示文章原本的
+   重點」）——別人打開分享頁時，原文作者標的亮黃跟分享者畫的重點混在一起，分不出哪些是分享者
+   要對方看的。分享頁＝<html> 帶 data-jread-hl-readonly（reader-highlights.js installMarkStyle
+   唯讀模式標的），上面三條規則加 html:not(...) 排除，另用下面一條把原文 mark 還原成一般內文
+   （底色透明、字色跟主題走；mark 的瀏覽器預設是黃底黑字，不寫的話深色主題會變黑字）。
+   裡面的連結、粗體回到各自的主題規則。自己的文章頁、擴充的閱讀模式照舊亮黃。 */
+html:not([data-jread-hl-readonly]) [${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) {
   background-color: #ffff00 !important;
   background-image: none !important;
   color: #000 !important;
@@ -2835,11 +2841,16 @@ html [${ARTICLE_ATTR}="1"] p:not([${INLINE_FLOW_P_ATTR}="1"]) {
   font-weight: inherit !important;
   padding: 0 !important;
 }
-[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) * {
+html:not([data-jread-hl-readonly]) [${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) * {
   color: #000 !important;
 }
-[${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) a {
+html:not([data-jread-hl-readonly]) [${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) a {
   text-decoration: underline !important;
+}
+html[data-jread-hl-readonly] [${ARTICLE_ATTR}="1"][${ARTICLE_ATTR}="1"] mark:not([data-jread-hl]):not([${PLAYER_ATTR}="1"]) {
+  background-color: transparent !important;
+  background-image: none !important;
+  color: inherit !important;
 }
 /* v0.7.179：後代 text color reset——搭配上面的 background strip。原站 CMS
    banner / hero header 常用「白字 + 彩色背景」設計（CNN opinion-header、
