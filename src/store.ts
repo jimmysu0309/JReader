@@ -83,7 +83,8 @@ export const SHARE_TAG = 'jshared';
 // 原本就有的標籤留著不動（寫法與 created_at 都不變）、只刪掉不在新清單裡的、只加新的——created_at 才是
 // 「這個標籤哪時候加到這篇」，GET /api/v1/tags 的 last_used_at 靠它（2026-12-07，JRead 3.23.0 標籤選單依最近使用排序；
 // 原本整組刪掉重加，改一個標籤整篇的標籤時間全部變成現在）
-export function tagStatements(env: Env, docId: string, tags: string[], at: string): D1PreparedStatement[] {
+// addOnly（POST /api/v1/save 的 add_tags）：只補上清單裡還沒有的標籤，原本的一個都不刪
+export function tagStatements(env: Env, docId: string, tags: string[], at: string, addOnly = false): D1PreparedStatement[] {
   const seen = new Set<string>();
   const uniq: string[] = [];
   for (const t of tags) {
@@ -97,8 +98,8 @@ export function tagStatements(env: Env, docId: string, tags: string[], at: strin
     uniq.push(name);
   }
   return [
-    env.DB.prepare('DELETE FROM document_tags WHERE doc_id = ? AND lower(name) <> ? AND lower(name) NOT IN (SELECT lower(value) FROM json_each(?))')
-      .bind(docId, SHARE_TAG, JSON.stringify(uniq)),
+    ...(addOnly ? [] : [env.DB.prepare('DELETE FROM document_tags WHERE doc_id = ? AND lower(name) <> ? AND lower(name) NOT IN (SELECT lower(value) FROM json_each(?))')
+      .bind(docId, SHARE_TAG, JSON.stringify(uniq))]),
     ...uniq.map((n) => env.DB.prepare(`INSERT INTO document_tags (doc_id, name, created_at) SELECT ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM document_tags WHERE doc_id = ? AND lower(name) = lower(?))`).bind(docId, n, at, docId, n)),
   ];

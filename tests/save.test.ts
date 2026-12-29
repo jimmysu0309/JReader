@@ -1,7 +1,8 @@
 // POST /api/v1/save（docs/api-save.md）
 // 驗：201 / 202 / 200 existed / replace 的回應形狀與 D1、R2 實際寫入；網址正規化去重；
 //     安全過濾（script、on*、javascript:）；標籤；replace 保留重點並重新定位、
-//     找不到的標 orphaned；400 / 413 錯誤碼；只帶網址時排進 Queue
+//     找不到的標 orphaned；replace 前把舊內容存成上一版、可復原；add_tags 只補不刪；
+//     400 / 413 錯誤碼；只帶網址時排進 Queue
 // 不驗：伺服器抓網頁（第 3 階段，consumer 目前只 ack）、圖片鏡像與 Raindrop（第 2 階段）、
 //       429（單人使用，第 1 階段不做限流）、JRead 實際送出的 payload（見 contract 測試）
 
@@ -108,5 +109,42 @@ describe('錯誤', () => {
     const r = await post({ url: 'https://e.com/big', html: 'x'.repeat(10 * 1024 * 1024 + 10) });
     expect(r.status).toBe(413);
     expect(await r.json()).toEqual({ error: 'TOO_LARGE' });
+  });
+});
+
+describe('重存同一個網址補內容（JRead 3.29.1 存 YouTube 影片）', () => {
+  const tagNames = async (id: string) => (await env.DB.prepare('SELECT name FROM document_tags WHERE doc_id = ? ORDER BY lower(name)').bind(id).all())
+    .results.map((t: Record<string, unknown>) => t.name);
+
+  it('replace 換內容前把舊內容存成上一版與原文，復原得回來', async () => {
+    const { id } = await saveDoc({ url: 'https://example.com/yt-old', html: '<p>舊的佔位內容</p>', title: '影片' });
+    const r = await post({ url: 'https://example.com/yt-old', html: '<p>新的逐字稿</p>', replace: true });
+    expect(await r.json()).toMatchObject({ id, existed: true, replaced: true });
+    const v = await (await api(`/api/v1/documents/${id}/versions`)).json<Record<string, { saved_at: string } | null>>();
+    expect(v.previous).not.toBeNull();
+    expect(v.original).not.toBeNull();
+    expect((await api(`/api/v1/documents/${id}/versions/previous/restore`, { method: 'POST' })).status).toBe(200);
+    const row = await env.DB.prepare('SELECT html_key FROM documents WHERE id = ?').bind(id).first<{ html_key: string }>();
+    expect(await (await env.BUCKET.get(row!.html_key))!.text()).toContain('舊的佔位內容');
+  });
+
+  it('add_tags：replace 時只補沒有的標籤，原本的不刪、大小寫不同不重複', async () => {
+    const { id } = await saveDoc({ url: 'https://example.com/yt-tags', html: '<p>a</p>', tags: ['movie', 'youtube'] });
+    await post({ url: 'https://example.com/yt-tags', html: '<p>b</p>', replace: true, add_tags: ['YouTube', 'video'] });
+    expect(await tagNames(id)).toEqual(['movie', 'video', 'youtube']);
+  });
+
+  it('add_tags：新建時與 tags 併在一起；沒帶 replace 的已存在文章不動標籤', async () => {
+    const r = await post({ url: 'https://example.com/yt-new', html: '<p>a</p>', tags: ['a'], add_tags: ['YouTube'] });
+    expect(r.status).toBe(201);
+    const { id } = await r.json<{ id: string }>();
+    expect(await tagNames(id)).toEqual(['a', 'YouTube']);
+    await post({ url: 'https://example.com/yt-new', html: '<p>b</p>', add_tags: ['later'] });
+    expect(await tagNames(id)).toEqual(['a', 'YouTube']);
+  });
+
+  it('add_tags 不是字串陣列：400 INVALID_PAYLOAD', async () => {
+    const r = await post({ url: 'https://example.com/yt-bad', html: '<p>a</p>', add_tags: 'YouTube' });
+    expect(r.status).toBe(400);
   });
 });

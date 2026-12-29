@@ -36,7 +36,8 @@ Content-Type: application/json
 | `summary` | string | | JRead 的 Gemini 摘要 |
 | `language` | string | | 例如 `zh-TW` |
 | `is_translated` | boolean | | 譯文頁（Shinkansen 翻譯過的頁面） |
-| `tags` | string[] | | |
+| `tags` | string[] | | 新建時設標籤；`replace` 時整組換掉原有的 |
+| `add_tags` | string[] | | 只補上還沒有的標籤、原有的不動。新建時與 `tags` 併在一起；`replace` 時補進去；已存在而沒帶 `replace` 時不處理 |
 | `location` | `new` \| `later` \| `archive` | | 預設 `new`（Inbox） |
 | `replace` | boolean | | 網址已存在時是否用這次的內容覆蓋，預設 `false` |
 | `source` | string | | `jread-extension` / `web`，只用於記錄 |
@@ -58,7 +59,7 @@ Content-Type: application/json
 
 ## 伺服器行為
 
-1. **去重**：網址正規化後比對（去掉 `utm_*`、`fbclid` 這類追蹤參數和 `#hash`）。已存在且沒帶 `replace` → 回 `200`，內容不變（與 Readwise 語意相同）。帶 `replace: true` → 換內容，但保留重點、標籤、閱讀位置。重點在新內容找不到原文時標記為「失去定位」，**不刪除**。同一網址在垃圾桶時再存＝從垃圾桶救回（回 `201`、帶 `restored: true`，有帶 HTML 就換內容）。
+1. **去重**：網址正規化後比對（去掉 `utm_*`、`fbclid` 這類追蹤參數和 `#hash`）。已存在且沒帶 `replace` → 回 `200`，內容不變（與 Readwise 語意相同）。帶 `replace: true` → 換內容，但保留重點、標籤、閱讀位置。換掉之前目前的內容會存成上一版（還沒有原文版本時同時存成原文），之後可以用 `POST /api/v1/documents/:id/versions/previous/restore` 復原。重點在新內容找不到原文時標記為「失去定位」，**不刪除**。同一網址在垃圾桶時再存＝從垃圾桶救回（回 `201`、帶 `restored: true`，有帶 HTML 就換內容）。
 2. **安全過濾**：移除 script、style、iframe、`on*` 事件屬性、`javascript:` 網址。規則和 JRead 的 `sanitizeHtml` 一致。
 3. **只有網址時**：Worker 抓網頁 → 用 Readability 抽主文 → 更新文件 → 狀態改 `ready`。抓不到（付費牆、需登入）時狀態改 `failed`，文件仍留在 Inbox，至少保有網址和標題。
 4. **背景工作**（走 Cloudflare Queues，失敗會自動重試）：

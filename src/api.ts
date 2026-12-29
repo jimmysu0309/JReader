@@ -44,6 +44,7 @@ export async function save(req: Request, env: Env): Promise<Response> {
   const optStr = ['html', 'title', 'author', 'site_name', 'published_date', 'image_url', 'summary', 'language', 'source'];
   for (const k of optStr) if (b[k] != null && typeof b[k] !== 'string') return json({ error: 'INVALID_PAYLOAD' }, 400);
   if (b.tags != null && (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== 'string'))) return json({ error: 'INVALID_PAYLOAD' }, 400);
+  if (b.add_tags != null && (!Array.isArray(b.add_tags) || b.add_tags.some((t) => typeof t !== 'string'))) return json({ error: 'INVALID_PAYLOAD' }, 400);
   if (b.location != null && !LOCATIONS.includes(b.location as string)) return json({ error: 'INVALID_PAYLOAD' }, 400);
   if (b.is_translated != null && typeof b.is_translated !== 'boolean') return json({ error: 'INVALID_PAYLOAD' }, 400);
   if (b.replace != null && typeof b.replace !== 'boolean') return json({ error: 'INVALID_PAYLOAD' }, 400);
@@ -57,6 +58,8 @@ export async function save(req: Request, env: Env): Promise<Response> {
     language: str(b.language), is_translated: b.is_translated ? 1 : 0,
   };
   const tags = (b.tags as string[] | undefined) ?? null;
+  // add_tags：只補標籤、不動原有的（tags 是整組換掉）。重存同一個網址要加標籤又不想洗掉使用者自己加的時用
+  const addTags = (b.add_tags as string[] | undefined)?.length ? (b.add_tags as string[]) : null;
   const at = nowIso();
 
   const user = uid(env);
@@ -86,6 +89,8 @@ export async function save(req: Request, env: Env): Promise<Response> {
     let stats = null;
     let leadImage: string | null = null;
     if (html) {
+      // 換掉之前把目前的內容存成上一版（src/versions.ts，與編輯文章同一套）：覆蓋後還能在版本紀錄復原
+      if (existing.html_key) await keepBeforeEdit(env, existing.id);
       const stored = await storeHtml(env, existing.id, html, url);
       htmlKey = stored.key; words = stored.words; text = stored.text; stats = stored.stats; status = 'ready';
       leadImage = stored.leadImage;
@@ -100,6 +105,7 @@ export async function save(req: Request, env: Env): Promise<Response> {
         .bind(url, meta.title, meta.author, meta.site_name, meta.published_date, meta.image_url, meta.summary,
           meta.language, meta.is_translated, status, htmlKey, words, at, existing.id),
       ...(tags ? tagStatements(env, existing.id, tags, at) : []),
+      ...(addTags ? tagStatements(env, existing.id, addTags, at, true) : []),
     ];
     await env.DB.batch(stmts);
     if (stats) await writeTextStats(env, existing.id, stats);
@@ -107,7 +113,7 @@ export async function save(req: Request, env: Env): Promise<Response> {
     if (text != null) await relocateHighlights(env, existing.id, text);
     await indexDocument(env, existing.id, text ?? undefined);
     if (!html) await env.JOBS.send({ type: 'fetch-article', id: existing.id });
-    if (tags) await queueRaindrop(env, [existing.id]); // 標籤整組換過：同步到 Raindrop（同 PUT tags）
+    if (tags || addTags) await queueRaindrop(env, [existing.id]); // 標籤整組換過：同步到 Raindrop（同 PUT tags）
     if (restored) return json({ id: existing.id, url, location: existing.location, status, restored: true }, 201);
     return json({ id: existing.id, url, location: existing.location, status, existed: true, replaced: true });
   }
@@ -132,7 +138,7 @@ export async function save(req: Request, env: Env): Promise<Response> {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`)
         .bind(id, user, url, urlNorm, meta.title, meta.author, meta.site_name, meta.published_date, meta.image_url,
           meta.summary, meta.language, meta.is_translated, location, status, words, str(b.source), htmlKey, raindropInitialState(user), at, at, at),
-      ...(tags ? tagStatements(env, id, tags, at) : []),
+      ...((tags || addTags) ? tagStatements(env, id, [...(tags ?? []), ...(addTags ?? [])], at) : []),
     ]);
   } catch (e) {
     // 同一網址同時送兩次：輸的那次當作已存在
