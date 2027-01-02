@@ -52,6 +52,7 @@
       ? require('./reader-cache.js') : null);
   const FEED_TABS = (RC_MOD && RC_MOD.FEED_TABS) || { readwise: [], instapaper: [] };
   const formatDay = (RC_MOD && RC_MOD.formatDay) || (() => '');
+  const friendlyDay = (RC_MOD && RC_MOD.friendlyDay) || formatDay;
   const locationLabel = (RC_MOD && RC_MOD.locationLabel) || (() => '');
 
   // v3.1.0：「載入更多」每次多顯示幾篇（第一屏仍是 MAX_ITEMS；快取存 FEED_CACHE_ITEMS 篇）
@@ -97,13 +98,27 @@
     if (site && site.toLowerCase() !== author.toLowerCase()) parts.push(site);
     return parts.join('　·　');
   }
+  // v3.31.0：卡片副標拆成「作者」「網站」兩段（Jimmy 2027-01-02 裁定）。位置不夠時先縮作者，
+  // 網站名與日期留著（原本兩段併成一串文字、從尾端截，iPhone 上網站名變成「…」）
+  function metaParts(doc) {
+    const author = doc.author ? String(doc.author) : '';
+    const site = doc.site_name ? String(doc.site_name) : hostOf(doc.source_url);
+    return { author, site: site && site.toLowerCase() !== author.toLowerCase() ? site : '' };
+  }
+  function cardSep(document) {
+    const s = document.createElement('span');
+    s.className = 'jr-card-sep';
+    s.textContent = '·';
+    s.setAttribute('aria-hidden', 'true');
+    return s;
+  }
 
   // v3.1.0：卡片日期。有發布日期就用；沒有改用存入日期並標明「存入」（不把存入日期當成發布日期）
   // mode 'saved'：一律顯示存入日期（搜尋依「最新 / 最舊」排序時，排序依據是存入日期，卡片要對得上）
   function formatCardDate(doc, mode) {
-    const saved = formatDay(doc && (doc.saved_at || doc.created_at));
+    const saved = friendlyDay(doc && (doc.saved_at || doc.created_at));
     if (mode === 'saved' && saved) return _t('存入 {date}', { date: saved });
-    const pub = formatDay(doc && doc.published_date);
+    const pub = friendlyDay(doc && doc.published_date);
     if (pub) return pub;
     return saved ? _t('存入 {date}', { date: saved }) : '';
   }
@@ -247,13 +262,27 @@
     }
     const src = document.createElement('span');
     src.className = 'jr-card-src';
-    src.textContent = formatMeta(doc);
+    const mp = metaParts(doc);
+    if (mp.author) {
+      const a = document.createElement('span');
+      a.className = 'jr-card-author';
+      a.textContent = mp.author;
+      src.appendChild(a);
+    }
+    if (mp.author && mp.site) src.appendChild(cardSep(document));
+    if (mp.site) {
+      const st = document.createElement('span');
+      st.className = 'jr-card-site';
+      st.textContent = mp.site;
+      src.appendChild(st);
+    }
     meta.appendChild(src);
     const day = formatCardDate(doc, opts && opts.dateMode);
     if (day) {
+      if (mp.author || mp.site) meta.appendChild(cardSep(document));
       const dt = document.createElement('span');
       dt.className = 'jr-card-date';
-      dt.textContent = (src.textContent ? '　·　' : '') + day;
+      dt.textContent = day;
       meta.appendChild(dt);
     }
     // v3.20.0：閱讀進度。讀完＝✓。v3.20.1（Jimmy 2026-12-06「勾勾要在卡片固定的位置」）：有縮圖時疊在縮圖
@@ -1337,17 +1366,25 @@
         else if (isSub) b = global.sessionStorage.getItem(SUBVIEW_BACK_KEY);
         lastNormalTab = (b && tabs.find((t) => t.id === b && !t.hidden)) || null;
       } catch (_) { lastNormalTab = null; }
-      // v3.12.0：清單最底部的淡色連結一列（文章重點、垃圾桶）。文章重點開 reader.html?tab=highlights，back 帶目前的分頁
+      // v3.31.0（Jimmy 2027-01-02 裁定）：「文章重點」「垃圾桶」的入口從清單最底部的底線文字，搬到
+      // 分頁列最右邊的「更多」鈕（⋯）選單——文章多時不必捲到底才找得到，樣式跟卡片選單同一組（reader.html 的規則併列 .jr-menu / .jr-more-menu；
+      // class 刻意不共用：卡片選單是用完即丟、程式與測試都以 .jr-menu-item 找「目前開著的選單」）。
+      // 選單本體常駐在 DOM（hidden 開關），項目的顯示與否照舊由 updateTrashUi 控制；全部項目都藏起來時鈕也藏
       let footEl = null;
       let hlLink = null;
+      let tabMoreBtn = null;
+      let syncMoreBtn = () => {};
       if ((trashTab || hasHighlights) && listEl && listEl.parentNode) {
         footEl = doc.createElement('div');
-        footEl.className = 'jr-foot';
-        listEl.parentNode.appendChild(footEl);
+        footEl.className = 'jr-more-menu';
+        footEl.setAttribute('role', 'menu');
+        footEl.hidden = true;
+        doc.body.appendChild(footEl);
       }
       if (hasHighlights && footEl) {
         hlLink = doc.createElement('a');
-        hlLink.className = 'jr-trash-link jr-hl-link';
+        hlLink.setAttribute('role', 'menuitem');
+        hlLink.className = 'jr-more-item jr-hl-link';
         hlLink.textContent = _t('文章重點');
         hlLink.href = 'reader.html?tab=' + HP.TAB_ID;
         hlLink.addEventListener('click', () => {
@@ -1359,7 +1396,8 @@
       if (trashTab && footEl) {
         trashLink = doc.createElement('button');
         trashLink.type = 'button';
-        trashLink.className = 'jr-trash-link';
+        trashLink.className = 'jr-more-item jr-more-trash';
+        trashLink.setAttribute('role', 'menuitem');
         trashLink.textContent = _t('垃圾桶');
         footEl.appendChild(trashLink);
         trashLink.addEventListener('click', () => selectTab(trashTab));
@@ -1425,6 +1463,7 @@
         trashNoteEl.hidden = cfg !== trashTab;
         trashLink.hidden = inSub;
         if (hlLink) hlLink.hidden = inSub;
+        syncMoreBtn();
         if (tabsEl) for (const x of tabsEl.querySelectorAll('.jr-tab')) x.classList.toggle('is-active', !inSub && x.getAttribute('data-src') === cfg.id);
       }
 
@@ -1794,6 +1833,61 @@
           attachFolderMenu(btn, tab);
           tabsEl.appendChild(btn);
         });
+        if (footEl) {
+          tabMoreBtn = doc.createElement('button');
+          tabMoreBtn.type = 'button';
+          tabMoreBtn.className = 'jr-tab-more';
+          tabMoreBtn.title = _t('更多');
+          tabMoreBtn.setAttribute('aria-label', _t('更多'));
+          tabMoreBtn.setAttribute('aria-haspopup', 'menu');
+          tabMoreBtn.setAttribute('aria-expanded', 'false');
+          const NS = 'http://www.w3.org/2000/svg';
+          const svg = doc.createElementNS(NS, 'svg');
+          svg.setAttribute('viewBox', '0 0 24 24');
+          svg.setAttribute('class', 'jr-tab-more-icon');
+          svg.setAttribute('aria-hidden', 'true');
+          for (const cx of [5, 12, 19]) {
+            const c = doc.createElementNS(NS, 'circle');
+            c.setAttribute('cx', String(cx));
+            c.setAttribute('cy', '12');
+            c.setAttribute('r', '1.8');
+            svg.appendChild(c);
+          }
+          tabMoreBtn.appendChild(svg);
+          tabsEl.appendChild(tabMoreBtn);
+          const closeMore = () => {
+            if (footEl.hidden) return;
+            footEl.hidden = true;
+            tabMoreBtn.setAttribute('aria-expanded', 'false');
+          };
+          const openMore = () => {
+            const r = tabMoreBtn.getBoundingClientRect();
+            footEl.style.top = Math.round(r.bottom + 6) + 'px';
+            footEl.style.right = Math.max(8, Math.round((global.innerWidth || 0) - r.right)) + 'px';
+            footEl.hidden = false;
+            tabMoreBtn.setAttribute('aria-expanded', 'true');
+          };
+          tabMoreBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (footEl.hidden) openMore(); else closeMore();
+          });
+          footEl.addEventListener('click', closeMore);
+          doc.addEventListener('pointerdown', (e) => {
+            if (footEl.hidden) return;
+            const t = e.target;
+            if (t && ((footEl.contains && footEl.contains(t)) || (tabMoreBtn.contains && tabMoreBtn.contains(t)))) return;
+            closeMore();
+          }, true);
+          doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMore(); });
+          global.addEventListener('scroll', closeMore, { passive: true });
+          global.addEventListener('resize', closeMore);
+          syncMoreBtn = () => {
+            const any = Array.prototype.some.call(footEl.children, (c) => !c.hidden);
+            tabMoreBtn.hidden = !any;
+            if (!any) closeMore();
+          };
+          syncMoreBtn();
+        }
         tabsEl.addEventListener('click', (e) => {
           const t = e.target && e.target.closest && e.target.closest('.jr-tab');
           if (!t) return;

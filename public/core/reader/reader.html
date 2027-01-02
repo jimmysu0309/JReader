@@ -165,7 +165,7 @@
   .jr-card.is-armed[data-swipe="archive"] .jr-swipe-bg { background: #2f8f5b; color: #fff; font-weight: 700; }
 
   /* v2.4.0：右鍵選單（桌面滑鼠） */
-  .jr-menu {
+  .jr-more-menu, .jr-menu {
     position: fixed; z-index: 2147483000; min-width: 132px; padding: 4px;
     background: var(--card); color: var(--text);
     border: 1px solid var(--line); border-radius: 10px;
@@ -173,17 +173,17 @@
     /* v3.7.16：選單文字不可選取（Safari 右鍵／拖曳時不反白選單項目） */
     -webkit-user-select: none; user-select: none;
   }
-  .jr-menu-item {
+  .jr-more-item, .jr-menu-item {
     display: block; width: 100%; text-align: left;
     padding: 8px 12px; border: 0; border-radius: 6px; background: transparent;
     color: inherit; font: inherit; font-size: 14px; cursor: pointer;
   }
-  .jr-menu-item:hover, .jr-menu-item:focus-visible { background: var(--line); outline: none; }
+  .jr-menu-item:hover, .jr-menu-item:focus-visible, .jr-more-item:hover, .jr-more-item:focus-visible { background: var(--line); outline: none; }
   /* v3.4.5：觸控（iPhone / iPad 長按卡片）字級放大到 17px、列高跟著加（Jimmy 2026-11-25「長按的功能表
      字體太小」）。14px 是桌面右鍵選單的尺寸；手指點的選單比照 iOS 系統選單內文 17pt */
   @media (pointer: coarse) {
-    .jr-menu { min-width: 168px; padding: 6px; border-radius: 12px; }
-    .jr-menu-item { padding: 11px 14px; font-size: 17px; border-radius: 8px; }
+    .jr-more-menu, .jr-menu { min-width: 168px; padding: 6px; border-radius: 12px; }
+    .jr-more-item, .jr-menu-item { padding: 11px 14px; font-size: 17px; border-radius: 8px; }
   }
 
   .jr-msg { color: var(--muted); font-size: 15px; line-height: 1.7; padding: 40px 4px; text-align: center; }
@@ -411,6 +411,12 @@
   .jr-card-meta { display: flex; align-items: baseline; min-width: 0; }
   .jr-card-src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .jr-card-date { flex: 0 0 auto; white-space: nowrap; }
+  /* v3.31.0：副標拆成作者 · 網站 · 日期三段。位置不夠時先縮作者（shrink 大）、網站名最後才縮、日期不縮；
+     分隔點是獨立元素、左右 .4em（原本是全形空白夾間隔號，一組佔掉約 2.5 個字寬） */
+  .jr-card-src { display: flex; align-items: baseline; }
+  .jr-card-author { flex: 0 1000 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jr-card-site { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jr-card-sep { flex: 0 0 auto; margin: 0 .4em; }
   /* v3.20.0 卡片閱讀進度（reader-feed.js cardProgress）：沒讀完＝底緣 3px 細線（長度＝進度，在 .jr-card-link 裡
      絕對定位、不佔高度，圓角由 .jr-card 的 overflow:hidden 裁）；讀完＝✓（位置見下方 v3.20.1）。
      設定「顯示閱讀進度」關掉時 applyFeedText 在 <html> 加 jr-hide-progress */
@@ -462,17 +468,19 @@
   .jr-more[hidden], .jr-searching .jr-more { display: none; }
 
   /* v3.1.0：垃圾桶。入口是清單最底部的淡色文字（很少用，不佔分頁列）；進去後上方一列「← 返回　垃圾桶　清空垃圾桶」 */
-  .jr-trash-link {
-    display: block; margin: 28px auto 0; padding: 6px 12px; border: 0; background: transparent;
-    color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+  .jr-trash-head[hidden] { display: none; }
+  /* v3.31.0：「文章重點」「垃圾桶」入口＝分頁列最右邊的「更多」鈕（⋯）＋選單（reader-feed.js）。
+     鈕是分頁列裡固定寬的一格（不跟分頁等分）；選單外觀與 .jr-menu / .jr-menu-item 併列同一組規則，從鈕的下緣往下開、靠右對齊 */
+  .jr-tab-more {
+    flex: 0 0 40px; padding: 0; border: 0; background: transparent; color: var(--muted);
+    border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    -webkit-user-select: none; user-select: none;
   }
-  .jr-trash-link:hover { color: var(--text); }
-  .jr-trash-link[hidden], .jr-searching .jr-trash-link, .jr-trash-head[hidden] { display: none; }
-  /* v3.12.0：清單最底部的淡色連結一列（文章重點、垃圾桶），兩個都在時並排 */
-  .jr-foot { display: flex; justify-content: center; align-items: baseline; gap: 20px; margin: 28px 0 0; }
-  .jr-foot .jr-trash-link { margin: 0; }
-  .jr-foot:not(:has(> :not([hidden]))) { display: none; }
-  a.jr-trash-link { text-decoration: underline; }
+  .jr-tab-more:hover, .jr-tab-more[aria-expanded="true"] { color: var(--text); }
+  .jr-tab-more[aria-expanded="true"] { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .jr-tab-more[hidden], .jr-more-menu[hidden], .jr-more-item[hidden] { display: none; }
+  .jr-tab-more-icon { width: 18px; height: 18px; fill: currentColor; }
+  a.jr-more-item { text-decoration: none; box-sizing: border-box; }
   .jr-trash-head { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
   .jr-trash-title { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; align-items: baseline;
     font-size: 15px; font-weight: 700; white-space: nowrap; }

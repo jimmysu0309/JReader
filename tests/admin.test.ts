@@ -10,7 +10,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { crc32 } from '../src/zip';
-import { createToken, prefetchOrdered } from '../src/admin';
+import { createToken, prefetchOrdered, whenCell } from '../src/admin';
 import { api, BASE, saveDoc } from './helpers';
 
 async function newUser(name = 'Alice', role: 'user' | 'admin' = 'user') {
@@ -230,5 +230,19 @@ describe('下載備份 zip', () => {
     // 空帳號也是合法的 zip
     const files = await readZip(await (await api(`/admin/backup?user=${c.id}`)).arrayBuffer());
     expect(files.get('documents.jsonl')).toBe('');
+  });
+});
+
+// 2027-01-02：總覽「最近存入」的日期欄——手機上一個日期折成三行（Jimmy 裁定：窄螢幕短寫法＋不折行）
+describe('總覽頁日期欄 whenCell', () => {
+  it('完整與短寫法各一份（CSS 依寬度切換），時區照 fmtDate 的台灣時間', () => {
+    const h = whenCell('2026-12-29T18:05:00Z'); // 台灣 12-30 02:05
+    expect(h).toContain('<span class="d-long">2026-12-30 02:05</span>');
+    expect(h).toContain('<span class="d-short" title="2026-12-30 02:05">12/30</span>');
+    expect(whenCell('2026-01-05T00:00:00Z')).toContain('>1/5</span>');
+  });
+  it('沒有日期或不是日期：原樣的「—」，不出兩份', () => {
+    expect(whenCell(null)).toBe('—');
+    expect(whenCell('not a date')).toBe('—');
   });
 });

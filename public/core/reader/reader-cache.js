@@ -342,6 +342,27 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
 
+  // v3.31.0：清單卡片用的日期寫法（Jimmy 2027-01-02 裁定）。今天 / 昨天 / N 天前（2–6 天）、
+  // 今年內「12月29日」、更早或未來帶年份。輸入同 formatDay（先轉成本機日曆的 YYYY-MM-DD 再比天數），
+  // 文章頁、文章資訊面板照舊用 formatDay 的 YYYY-MM-DD
+  // 月份各自一個翻譯鍵（英文是 Jan…Dec）：EN 字典的 {參數} 名稱必須與繁中鍵一致（v3160-i18n.spec.js），
+  // 不能繁中用 {m}、英文另外帶一個月份名稱參數
+  const monthName = (mo) => [_t('1月'), _t('2月'), _t('3月'), _t('4月'), _t('5月'), _t('6月'), _t('7月'), _t('8月'), _t('9月'), _t('10月'), _t('11月'), _t('12月')][mo - 1];
+  function friendlyDay(raw, now) {
+    const day = formatDay(raw);
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+    if (!m) return day;
+    const n = now instanceof Date ? now : new Date(now == null ? Date.now() : now);
+    const y = +m[1], mo = +m[2], d = +m[3];
+    const diff = Math.round((Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) - Date.UTC(y, mo - 1, d)) / 86400000);
+    if (diff === 0) return _t('今天');
+    if (diff === 1) return _t('昨天');
+    if (diff >= 2 && diff <= 6) return _t('{n} 天前', { n: diff });
+    const p = { y, mon: monthName(mo), d };
+    if (diff > 0 && y === n.getFullYear()) return _t('{mon}{d}日', p);
+    return _t('{y}年{mon}{d}日', p);
+  }
+
   function byteSize(str) {
     const s = String(str || '');
     try { return new TextEncoder().encode(s).length; } catch (_) { return s.length * 2; }
@@ -964,7 +985,7 @@
     SHARED_TAG, isSharedTag, tagLabel, isReservedTagName,
     FEED_KEY, HIGHLIGHT_KEY, TAGS_KEY, OUTBOX_KEY, LOCAL_CACHE_KEYS, DB_NAME, ARTICLE_BUDGET, IDB_TIMEOUT_MS,
     FEED_TABS, isTabArchivable, articleTab, shortenArticleUrl, ARTICLE_TAB_STATE,
-    accountKey, slimDoc, feedDoc, formatDay, locationLabel, themeColorsOf, pageThemeColors, sourceUrlOf, openSourceUrl, hostOf, ACTION_DONE, READ_DONE_RATIO, isReadDone, trashKeepDays, TRASH_KEEP_DAYS_FALLBACK, subviewUrl, subviewTab, FEED_FIELDS, setFeedNotice, takeFeedNotice, FEED_NOTICE_KEY, byteSize, withTimeout,
+    accountKey, slimDoc, feedDoc, formatDay, friendlyDay, locationLabel, themeColorsOf, pageThemeColors, sourceUrlOf, openSourceUrl, hostOf, ACTION_DONE, READ_DONE_RATIO, isReadDone, trashKeepDays, TRASH_KEEP_DAYS_FALLBACK, subviewUrl, subviewTab, FEED_FIELDS, setFeedNotice, takeFeedNotice, FEED_NOTICE_KEY, byteSize, withTimeout,
     readFeed, writeFeed, removeFromFeed, patchFeedDoc, moveInFeed, patchCachedDoc, tagNames, findFeedDoc, feedSignature,
     isStale, planEviction, noteLocations, flushLocations, LOCATION_FLUSH_MS, pickImageUrl, THUMB_PREFIX, openArticleStore, clearArticleStore, articleStoreUsage,
     OWN_WRITE_KEY, OWN_WRITE_MAX, OWN_WRITE_SLACK_MS, readOwnWrites, planOwnWrite

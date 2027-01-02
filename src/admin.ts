@@ -19,6 +19,14 @@
 
 import { OWNER_ID, type User } from './auth';
 import { adminPage, esc, fmtDate, fmtNum } from './shares-admin';
+
+// 日期欄的兩種寫法：寬螢幕完整「YYYY-MM-DD HH:mm」、窄螢幕「M/D」（CSS 依寬度切換，見 td.when）
+export function whenCell(iso: string | null): string {
+  const full = fmtDate(iso);
+  const m = /^\d{4}-(\d{2})-(\d{2}) /.exec(full);
+  if (!m) return esc(full);
+  return `<span class="d-long">${esc(full)}</span><span class="d-short" title="${esc(full)}">${Number(m[1])}/${Number(m[2])}</span>`;
+}
 import { publicFile } from './files';
 import { parseSharedFrom, readHtml, type DocRow } from './store';
 import { absolutizeImages } from './images';
@@ -61,6 +69,10 @@ dl.sys { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 
 dl.sys dt { color: var(--muted); } dl.sys dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 /* 備份歷史：窄螢幕讓外層 .scroll 橫向捲，不把結果欄擠成一行幾個字 */
 table.runs { min-width: 680px; } table.runs td.meta { white-space: nowrap; }
+/* 最近存入（2027-01-02）：日期欄不折行；窄螢幕只顯示「月/日」，完整時間放 title。原本手機上一個日期折成三行 */
+td.when, td.nowrap, th.nowrap { white-space: nowrap; }
+td.when .d-short { display: none; }
+@media (max-width: 640px) { td.when .d-long { display: none; } td.when .d-short { display: inline; } }
 .live + .live { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .live-h { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; } .live-h .tag { margin-left: auto; }
 .pbar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-bottom: 12px; } .pbar > div { height: 100%; background: var(--accent); }
@@ -215,9 +227,9 @@ ${s.failed || s.processing ? `<p class="warn">${s.processing ? t('{n} 篇還在�
 <section class="card"><h2>${t('近 {n} 天存入（共 {total} 篇）', { n: DAYS, total: fmtNum(saved30) })}</h2>${barChart(s.saved_daily, t('存入'))}</section>
 <div class="grid2"><section class="card"><h2>${t('來源')}</h2>${hbars(s.sources)}</section>
 <section class="card"><h2>${t('最常用的標籤')}</h2>${hbars(s.top_tags)}</section></div>
-<section class="card" style="margin-top:16px"><h2>${t('最近存入')}</h2>${s.recent.length ? `<div class="scroll"><table><tr><th>${t('文章')}</th><th>${t('資料夾')}</th><th>${t('存入')}</th></tr>
+<section class="card" style="margin-top:16px"><h2>${t('最近存入')}</h2>${s.recent.length ? `<div class="scroll"><table><tr><th>${t('文章')}</th><th class="nowrap">${t('資料夾')}</th><th class="nowrap">${t('存入')}</th></tr>
 ${s.recent.map((r) => `<tr><td class="title"><a href="/core/reader/article.html?id=${encodeURIComponent(r.id)}">${esc(r.title || r.url)}</a><div class="meta">${esc(r.site_name || '')}</div></td>
-<td>${esc(loc[r.location] ?? r.location)}</td><td class="meta">${fmtDate(r.created_at)}</td></tr>`).join('')}</table></div>` : `<p class="empty">${t('還沒有文章')}</p>`}</section>
+<td class="nowrap">${esc(loc[r.location] ?? r.location)}</td><td class="meta when">${whenCell(r.created_at)}</td></tr>`).join('')}</table></div>` : `<p class="empty">${t('還沒有文章')}</p>`}</section>
 ${await aiCard(req, env, user)}
 ${await backupCard(env, user.id, user.name)}`;
 
@@ -792,7 +804,7 @@ function indexHtml(name: string, exportedAt: string, docs: { id: string; title: 
 <title>${esc(t('{name} 的 JReader 備份', { name }))}</title><style>body{max-width:960px;margin:2rem auto;padding:0 16px;font:15px/1.5 system-ui,-apple-system,"PingFang TC",sans-serif}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-top:1px solid #ddd;vertical-align:top}small{color:#777}td:nth-child(n+2){white-space:nowrap}</style></head>
 <body><h1>${esc(t('{name} 的 JReader 備份', { name }))}</h1><p>${t('{n} 篇　·　備份時間 {at}', { n: docs.length, at: esc(exportedAt) })}</p>
-<table><tr><th>${t('文章')}</th><th>${t('資料夾')}</th><th>${t('存入')}</th></tr>
+<table><tr><th>${t('文章')}</th><th class="nowrap">${t('資料夾')}</th><th class="nowrap">${t('存入')}</th></tr>
 ${rows}</table></body></html>`;
 }
 

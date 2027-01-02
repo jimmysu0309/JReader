@@ -73,11 +73,19 @@ function uiSchemeFor(isPanel, theme, systemDark) {
   if (isPanel && theme) return DARK_READING_THEMES.includes(theme) ? 'dark' : 'light';
   return systemDark ? 'dark' : 'light';
 }
+const PANEL_TINT_THEMES = ['sepia', 'gray', 'night'];
+function uiThemeFor(isPanel, theme) {
+  return isPanel && PANEL_TINT_THEMES.includes(theme) ? theme : '';
+}
 const uiSchemeMq = (typeof window.matchMedia === 'function') ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 let uiSchemeTheme = null;
 function applyUiScheme(theme) {
   if (theme !== undefined) uiSchemeTheme = theme;
   document.documentElement.dataset.ui = uiSchemeFor(IS_PANEL, uiSchemeTheme, !!(uiSchemeMq && uiSchemeMq.matches));
+  // v3.31.0：頁內浮層的底色跟著五個閱讀主題（米色配米色、灰配灰、夜配夜藍；popup.html `data-ui-theme`）。
+  // 工具列圖示選單不疊在閱讀頁上，不設
+  const t = uiThemeFor(IS_PANEL, uiSchemeTheme);
+  if (t) document.documentElement.dataset.uiTheme = t; else delete document.documentElement.dataset.uiTheme;
 }
 applyUiScheme();
 if (uiSchemeMq && typeof uiSchemeMq.addEventListener === 'function') uiSchemeMq.addEventListener('change', () => applyUiScheme());

@@ -643,6 +643,32 @@
     :root[data-ui="dark"] .theme-btn[data-theme="night"] { border-color: var(--jr-neutral-300); }
     :root[data-ui="dark"] .theme-btn.active { border-color: transparent; }
     :root[data-ui="dark"] .auto-btn.confirming { color: var(--jr-danger-text); border-color: var(--jr-danger-text); }
+
+    /* v3.31.0：頁內浮層（?panel=1）的底色跟著閱讀主題（popup.js uiThemeFor 設 data-ui-theme；
+       Jimmy 2027-01-02 裁定）。亮＝預設白、暗＝上面的深色；這裡補米、灰、夜三組。
+       面板底＝該主題的卡片色（--jr-read-*-bg），其餘中性色依同一色相往深推；當文字用的主色
+       在米 / 灰底上換成較深的 700（#2c5282，對比 6:1 以上） */
+    :root[data-ui-theme="sepia"] {
+      --jr-surface: #eee2cb; --jr-neutral-50: #e6d8bc; --jr-neutral-100: #dccdae; --jr-neutral-300: #b9a680;
+      --jr-neutral-500: #6f6149; --jr-neutral-700: #3d3426; --jr-neutral-900: #1a1a1a;
+      --jr-primary-50: #d6d4c4; --jr-accent-text: #2c5282; --jr-accent-text-strong: #1f3d63;
+      --jr-danger-bg: #f1d5c6; --jr-ok-bg: #dbe3c0;
+    }
+    :root[data-ui-theme="gray"] {
+      --jr-surface: #ededed; --jr-neutral-50: #e3e3e3; --jr-neutral-100: #d9d9d9; --jr-neutral-300: #b5b5b5;
+      --jr-neutral-500: #6b6b6b; --jr-neutral-700: #3a3a3a; --jr-neutral-900: #1a1a1a;
+      --jr-primary-50: #d5e0ee; --jr-accent-text: #2c5282; --jr-accent-text-strong: #1f3d63;
+      --jr-danger-bg: #f3dada; --jr-ok-bg: #d6ead9;
+    }
+    :root[data-ui-theme="night"] {
+      --jr-surface: #0f1821; --jr-neutral-50: #16212d; --jr-neutral-100: #1d2b3a; --jr-neutral-300: #3a4a5c;
+      --jr-neutral-500: #7d8896; --jr-neutral-700: #b3bdc9; --jr-neutral-900: #cdd5df;
+      --jr-primary-50: #16304d; --jr-accent-text: #6ea8e6; --jr-accent-text-strong: #9cc4ee;
+    }
+    /* 色票與面板同色時補一圈可見的框（比照深色版的暗 / 夜） */
+    :root[data-ui-theme="sepia"] .theme-btn[data-theme="sepia"],
+    :root[data-ui-theme="gray"] .theme-btn[data-theme="gray"] { border-color: var(--jr-neutral-300); }
+    :root[data-ui-theme] .theme-btn.active { border-color: transparent; }
   </style>
 </head>
 <body>
@@ -884,7 +910,7 @@
 
   <!-- v0.7.255：快速鍵提示與「進階設定」位置對調（設定移左、提示移右） -->
   <div class="footer">
-    <a href="#" class="options-link" id="open-options">← 進階設定</a>
+    <a href="#" class="options-link" id="open-options">進階設定 →</a>
     <div class="hint" id="shortcut-hint">
       <code>⌥</code><code>R</code> 切換純閱讀
     </div>
