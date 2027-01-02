@@ -288,6 +288,11 @@
     .menu-item .label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
     /* v3.4.5：觸控裝置字級放大到 17px、列高與圖示跟著加（Jimmy 2026-11-25「點 J 圖示的功能表字體
        太小」）。13px 是桌面滑鼠的緊湊尺寸；手指點的選單比照 iOS 系統選單內文 17pt */
+    /* v3.30.0：觸控時圓鈕看起來仍是 36px，可點範圍往外各加 5px 到 46px（iOS 建議最小 44pt）。
+       用透明的 ::after 撐，不改外觀與位置 */
+    @media (pointer: coarse) {
+      .fab.gear::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+    }
     @media (pointer: coarse) {
       .menu { min-width: 200px; font-size: 17px; padding: 6px; }
       .menu-item { padding: 11px 14px; gap: 10px; }

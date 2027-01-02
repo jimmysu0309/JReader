@@ -1829,6 +1829,67 @@ globalThis.browser = globalThis.browser ?? globalThis.chrome;
       return service === 'readwise' && !isTranslated;
     },
 
+    // v3.29.3：「要按播放的內容影片」判定（Jimmy 2026-12-30 回報 oneusefulthing.org
+    // machines-i-built-in-my-sleep 六支影片全部沒收到）。
+    // Substack 自家播放器的 <video> 沒有原生 controls（播放鍵是站方自己疊上去的按鈕）、
+    // computed position:absolute——跟「裝飾性背景循環影片」（NYT 文首 cinemagraph、
+    // wikiHow 步驟動畫）的結構訊號一模一樣，被 cleaner 的裝飾影片規則整塊藏掉。
+    // 兩者的差別在影片自己宣告的播放方式（結構訊號，不看站點 / class）：
+    //   - 裝飾影片會自己動：autoplay / loop / muted 至少有一個（沒有聲音、不需要人按）
+    //   - 內容影片等人按：三者都沒有，而且作者給了封面（poster）
+    // 屬性與 DOM property 都看——React 這類框架把 muted / loop 寫成 property、HTML 上沒有屬性。
+    // 用途：cleaner 的裝飾影片規則放行、補原生控制列（giveClickToPlayVideosControls）
+    isClickToPlayVideo(video) {
+      if (!video || video.tagName !== 'VIDEO' || !video.getAttribute) return false;
+      if (!(video.getAttribute('poster') || '').trim()) return false;
+      for (const k of ['autoplay', 'loop', 'muted']) {
+        if (video.hasAttribute(k) || video[k] === true) return false;
+      }
+      return true;
+    },
+
+    // v3.29.3：匯出時把「平台上傳影片」的來源換成收件端播得出來的網址。
+    // Substack 上傳影片在頁面上是 <video src="blob:…">（HLS 經 MSE 餵進去），blob 網址
+    // 只在這個分頁活著，存出去就是一個播不了的空框；JReader 閱讀頁的清理還會把 blob 來源
+    // 整個拿掉。平台自己有穩定端點：`<文章所在 origin>/api/v1/video/upload/<上傳 id>/src`
+    // 每次回 307 轉到當下有效的 mp4（2026-12-30 實測，自訂網域同樣可用），可以直接當
+    // <video src>。
+    // 通則層級：辨識依據是平台的頁面契約——外殼 `data-component-name="VideoEmbedPlayer"`
+    // ＋ `data-media-upload-id`（與 Medium 的 Apollo 狀態、embedly 代理殼同級的平台規則，
+    // 自訂網域的 Substack 刊物也一樣），不看 hostname。
+    // 兩種狀態都處理：
+    //   - 已掛上播放器（video 的 src 是 blob / 空）→ 換 src、補 controls、留封面
+    //   - 還沒掛上（外殼裡只有撐高度的空 div，原始 HTML 就是這樣）→ 補一個 <video>
+    // src 已經是 http(s) 的不動。只在匯出 clone 上呼叫，要排在清空殼（prune）之前——
+    // 沒掛上的外殼沒有文字也沒有媒體，會先被清掉。回傳處理了幾支（測試用）
+    restoreUploadedVideoSources(rootEl, baseUrl) {
+      if (!rootEl || !rootEl.querySelectorAll) return 0;
+      let origin;
+      try { origin = new URL(window.__JRead.exportBaseUrl(rootEl, baseUrl)).origin; } catch (_) { return 0; }
+      if (!/^https?:\/\//.test(origin)) return 0;
+      const doc = rootEl.ownerDocument;
+      let n = 0;
+      for (const holder of rootEl.querySelectorAll('[data-component-name="VideoEmbedPlayer"][data-media-upload-id]')) {
+        const id = (holder.getAttribute('data-media-upload-id') || '').trim();
+        if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) continue;
+        let video = holder.querySelector('video');
+        if (video && /^https?:/i.test((video.getAttribute('src') || '').trim())) continue;
+        if (video && video.querySelector('source[src^="http"]')) continue;
+        if (!video) {
+          video = doc.createElement('video');
+          video.setAttribute('preload', 'metadata');
+          holder.textContent = '';
+          holder.appendChild(video);
+        }
+        video.setAttribute('src', origin + '/api/v1/video/upload/' + id + '/src');
+        video.setAttribute('controls', '');
+        // 站方為了自己的 MSE 播放設的屬性：crossorigin 會讓轉址後的 mp4 多一道 CORS 檢查
+        video.removeAttribute('crossorigin');
+        n++;
+      }
+      return n;
+    },
+
     // v1.7.75：影片「縮圖 + 標題連結」——iframe 軌（上方）與 facade 軌（下方
     // linkifyVideoFacadeThumbs）共用的單一資料源。
     // v3.4.2（Jimmy 2026-11-25「比照圖說的方式」）：標題連結改放 <figcaption>，讓閱讀

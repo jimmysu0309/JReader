@@ -196,6 +196,20 @@
     return e;
   }
 
+  // v3.30.0：工具列的「加入」與「收起」用線條 SVG（同右下角放大鏡：24 格、2px 圓頭線），不用文字符號——
+  // 原本全形「＋」與乘號「×」兩個字形大小、粗細不一，並排時一大一小
+  function lineIcon(document, d) {
+    const NSVG = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NSVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'jr-tool-icon');
+    const path = document.createElementNS(NSVG, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    return svg;
+  }
+
   // 工具列 DOM：固定在畫面底部（Jimmy 2026-11-24「頂端的工具列搬到底部」）。由下往上：
   // 工具列本身在最底，貼網址輸入列與篩選中的標籤 chip 疊在它上方（往上長，不推動清單）
   function buildToolbar(document) {
@@ -209,7 +223,8 @@
     search.setAttribute('aria-label', _t('搜尋文章'));
     search.autocomplete = 'off';
     search.enterKeyHint = 'search';
-    const add = el(document, 'button', 'jr-tool-btn jr-tool-add', '＋');
+    const add = el(document, 'button', 'jr-tool-btn jr-tool-add');
+    add.appendChild(lineIcon(document, 'M12 5v14M5 12h14'));
     add.type = 'button';
     add.title = _t('貼網址或上傳檔案');
     add.setAttribute('aria-label', _t('貼網址或上傳檔案'));
@@ -225,7 +240,8 @@
     tags.type = 'button';
     tags.setAttribute('aria-haspopup', 'menu');
     // 收起鈕：平常只有右下角的搜尋圓鈕（Jimmy 2026-11-24 選 B：「不想要平常就出現固定的工具列」）
-    const close = el(document, 'button', 'jr-tool-btn jr-tool-close', '×');
+    const close = el(document, 'button', 'jr-tool-btn jr-tool-close');
+    close.appendChild(lineIcon(document, 'M6 6l12 12M18 6L6 18'));
     close.type = 'button';
     close.setAttribute('aria-label', _t('收起工具列'));
     bar.appendChild(search);

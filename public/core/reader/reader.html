@@ -88,6 +88,26 @@
   .jr-select-tagrow { display: flex; gap: 6px; flex: 1 0 100%; justify-content: center; }
   .jr-select-tag { width: 180px; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px;
     background: var(--bg, var(--card)); color: var(--text); font: inherit; font-size: 13px; }
+  /* v3.30.0 窄螢幕（iPhone 直向）：按鈕一列放不下，原本自然折行、「刪除」與「✕」孤零零掉到第二列。
+     改成固定兩列：第一列「已選 N 篇 …… ✕」、第二列動作鈕等寬排滿；標籤輸入列照舊在最下面。
+     ::after 是強制換行（order 1、排在同為 order 1 的 ✕ 之後） */
+  @media (max-width: 520px) {
+    .jr-select-bar { width: calc(100vw - 32px); justify-content: flex-start; }
+    .jr-select-count { flex: 1 1 auto; padding-left: 4px; }
+    .jr-select-close { order: 1; }
+    .jr-select-bar::after { content: ''; order: 1; flex: 0 0 100%; height: 0; }
+    .jr-select-btn:not(.jr-select-close) { order: 2; flex: 1 1 0; min-width: 0; padding: 0 4px; }
+    .jr-select-tagrow { order: 3; }
+    .jr-select-tag { flex: 1 1 auto; width: auto; min-width: 0; }
+    .jr-select-tagrow .jr-select-btn { flex: 0 0 auto; padding: 0 12px; }
+  }
+  /* 觸控：動作鈕加高到 40px、字 15px（原本 32px / 13px 是滑鼠尺寸） */
+  @media (pointer: coarse) {
+    .jr-select-btn { height: 40px; font-size: 15px; border-radius: 10px; }
+    .jr-select-close { width: 40px; }
+    .jr-select-count { font-size: 15px; }
+    .jr-select-tag { height: 40px; }
+  }
   /* 鍵盤 J / K 選到的卡片 */
   .jr-card.is-kb { box-shadow: 0 0 0 2px var(--link); }
   .jr-card-link {
@@ -250,7 +270,19 @@
   /* 標籤篩選中：連結色框＋圖示同色（雙通道），不淡化、捲動也不藏——提醒目前在篩選 */
   .jr-fab.is-on, .jr-fab.is-on.is-scroll-hidden { opacity: 1; pointer-events: auto; color: var(--link); border: 2px solid var(--link); background: var(--card); }
   @media (prefers-reduced-motion: reduce) { .jr-fab { transition: none; } }
-  .jr-tool-close { width: 40px; padding: 0; font-size: 20px; font-weight: 500; color: var(--muted); }
+  /* v3.30.0 觸控尺寸：圓鈕外觀仍 36px，可點範圍用透明 ::after 往外各加 5px（46px，iOS 建議最小 44pt）；
+     返回 / 清空垃圾桶 / 匯出這排上方列按鈕從 32px 加高到 40px、字 15px */
+  @media (pointer: coarse) {
+    .jr-fab::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+    .jr-trash-back, .jr-trash-empty { height: 40px; padding: 0 14px; border-radius: 10px; font-size: 15px; }
+    .jr-chip { height: 34px; border-radius: 17px; font-size: 15px; }
+    .jr-chip-x { width: 28px; height: 28px; border-radius: 14px; }
+    .jr-sort-btn, .jr-folder-btn, .jr-basis-btn { height: 32px; font-size: 14px; }
+  }
+  .jr-tool-close { width: 40px; padding: 0; color: var(--muted); }
+  /* v3.30.0：加入 / 收起的線條圖示（reader-library.js lineIcon），與放大鏡同粗細；按鈕內置中 */
+  .jr-tool-add, .jr-tool-close { display: inline-flex; align-items: center; justify-content: center; }
+  .jr-tool-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; pointer-events: none; }
   .jr-tools, .jr-addrow { display: flex; gap: 8px; align-items: stretch; }
   .jr-addrow { margin-bottom: 8px; }
   .jr-addrow-upload { white-space: nowrap; }
@@ -275,7 +307,7 @@
     background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 11px;
     font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   }
-  .jr-tool-add { width: 40px; padding: 0; font-size: 20px; font-weight: 500; }
+  .jr-tool-add { width: 40px; padding: 0; }
   .jr-tool-btn:hover { border-color: var(--muted); }
   /* 開著 / 篩選中：連結色字＋同色框線（雙通道，不只靠顏色） */
   .jr-tool-btn.is-on { color: var(--link); border-color: var(--link); }

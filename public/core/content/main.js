@@ -1192,6 +1192,10 @@
       const stateText = NS.findApolloStateText(document);
       if (stateText) NS.restoreUnmountedEmbedsFromPageState(clone, stateText);
     }
+    // 2.56 平台上傳影片的來源換成收件端播得出來的網址（v3.29.3）。頁面上的 blob 來源
+    // 存出去播不了；還沒掛上播放器的空殼會被下面 2.6 prune 掉。邏輯單一資料源在
+    // NS.restoreUploadedVideoSources
+    if (NS && NS.restoreUploadedVideoSources) NS.restoreUploadedVideoSources(clone, location.href);
     const PRUNE_KEEP_TAGS = new Set([
       'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION',
       'COLGROUP', 'COL', 'BR', 'HR', 'WBR',

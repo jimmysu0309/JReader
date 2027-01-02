@@ -613,7 +613,15 @@
   // 原本的 (0,2,1)。不寫成 `*:where(:not(…)):has(…)`——jsdom（nwsapi）對「:where()/:is() 後面接 :has()」
   // 會忽略 :has()，整份 jsdom 測試的 computed style 都會被這條規則蓋成 block（真瀏覽器沒有這個問題）
   const PLAYER_CHAIN_SKIP = TABLE_TAGS.concat(['tfoot', 'caption', 'colgroup', 'col', 'li']).join(', ');
-  const playerChainSel = (m) => `:where(:not(${PLAYER_CHAIN_SKIP}):has(${m}[controls])):has(${m}[controls])`;
+  // v3.29.3：cleaner 自己補上原生控制列的影片（data-jread-native-controls，站方自訂播放器的播放鍵
+  // 被清掉後的替代品，見 cleaner giveClickToPlayVideoControls）不算進這一組規則——那些影片原本就
+  // 畫得出來、版面是站方排好的，祖先鏈一律翻成 block＋影片撐滿寬會把它周圍排壞（語料庫實證：維基的
+  // 影片縮圖是浮動 figure，圖說被擠成 32px 寬的直條、翻頁多出 3 頁）。
+  // 寫法注意：排除條件放在最後面的 :where()（權重 0）。jsdom（nwsapi）不認 :has() 裡再包 :not()、
+  // 也不認這個尾端條件（會當成沒寫）——所以 jsdom 測試裡這條排除不生效、既有規則照舊；真瀏覽器才
+  // 生效，靠語料庫的維基頁守著
+  const NOT_ADDED_CONTROLS = ':where(:not(:has(video[data-jread-native-controls])))';
+  const playerChainSel = (m) => `:where(:not(${PLAYER_CHAIN_SKIP}):has(${m}[controls])):has(${m}[controls])${NOT_ADDED_CONTROLS}`;
   const PLAYER_CHAIN_HIDDEN_SEL = ['audio', 'video'].map((m) => `[${ARTICLE_ATTR}="1"] :is(${STYLER_HIDDEN_MARK_SEL}):has(${m}[controls])`).join(',\n');
   const CODE_TAGS = ['code', 'pre'];
   const INLINE_SEMANTIC_TAGS = ['mark', 'kbd'];
@@ -2173,7 +2181,7 @@ ${PLAYER_CHAIN_HIDDEN_SEL} {
   display: none !important;
 }
 [${ARTICLE_ATTR}="1"] audio[controls],
-[${ARTICLE_ATTR}="1"] video[controls] {
+[${ARTICLE_ATTR}="1"] video[controls]:where(:not([data-jread-native-controls])) {
   width: 100% !important;
   min-width: min(100%, 320px) !important;
   max-width: 100% !important;

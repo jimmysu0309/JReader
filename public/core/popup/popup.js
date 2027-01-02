@@ -64,6 +64,24 @@ const IS_PANEL = (() => {
   try { return new URLSearchParams(location.search).get('panel') === '1'; }
   catch (_e) { return false; }
 })();
+// ---- 深色介面（v3.30.0）-----------------------------------------------------
+// <html data-ui="dark|light">，popup.html 的深色變數吃這個屬性。
+// 工具列圖示選單：跟系統外觀。頁內浮層（?panel=1）：疊在閱讀主題的頁面上，跟閱讀主題
+// （dark / night＝深色），設定讀到之前先用系統外觀（浮層 iframe 此時還沒顯示）
+const DARK_READING_THEMES = ['dark', 'night'];
+function uiSchemeFor(isPanel, theme, systemDark) {
+  if (isPanel && theme) return DARK_READING_THEMES.includes(theme) ? 'dark' : 'light';
+  return systemDark ? 'dark' : 'light';
+}
+const uiSchemeMq = (typeof window.matchMedia === 'function') ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+let uiSchemeTheme = null;
+function applyUiScheme(theme) {
+  if (theme !== undefined) uiSchemeTheme = theme;
+  document.documentElement.dataset.ui = uiSchemeFor(IS_PANEL, uiSchemeTheme, !!(uiSchemeMq && uiSchemeMq.matches));
+}
+applyUiScheme();
+if (uiSchemeMq && typeof uiSchemeMq.addEventListener === 'function') uiSchemeMq.addEventListener('change', () => applyUiScheme());
+
 function closePanel() {
   if (!IS_PANEL) return;
   try { window.parent.postMessage({ type: 'jread-close-panel' }, '*'); } catch (_e) {}
@@ -294,6 +312,7 @@ function render(settings) {
   for (const btn of themeBtns) {
     btn.classList.toggle('active', btn.dataset.theme === settings.theme);
   }
+  applyUiScheme(settings.theme);
   // v3.7.0 列表卡片文字（值的正規化與 reader-feed.js feedTextVars 同一套範圍）
   if (feedScaleValEl) {
     const sc = Math.max(FEED_SCALE.min, Math.min(FEED_SCALE.max, Number(settings.feedFontScale) || 100));

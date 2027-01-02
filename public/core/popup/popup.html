@@ -268,8 +268,8 @@
       border-radius: var(--jr-radius-sm);
     }
     #readwise-status.ok {
-      background: #f0fff4;
-      color: #2f855a;
+      background: var(--jr-ok-bg);
+      color: var(--jr-ok-text);
     }
     #readwise-status.err {
       background: var(--jr-danger-bg);
@@ -277,7 +277,7 @@
     }
     #readwise-status.info {
       background: var(--jr-primary-50);
-      color: var(--jr-primary-700);
+      color: var(--jr-accent-text-strong);
     }
 
     /* ==========================================================
@@ -352,6 +352,9 @@
       /* outer "ring" area reserved so active state lands on-grid */
       border: 1px solid var(--jr-neutral-300);
     }
+    /* 非主題的分段鈕（字重 / 左右對齊 / 標題行數 / 摘要行數）：明寫底與字色，與「自動」鈕同一組
+       （原本沒寫、吃瀏覽器預設按鈕色，淺色下比「自動」鈕灰一階、深色下是一塊中灰） */
+    .theme-btn:not([data-theme]) { background: var(--jr-neutral-50); color: var(--jr-neutral-900); }
     .theme-btn[data-theme="light"] { background: var(--jr-read-light-bg); color: var(--jr-read-light-fg); }
     .theme-btn[data-theme="dark"]  { background: var(--jr-read-dark-bg);  color: var(--jr-read-dark-fg);  border-color: var(--jr-read-dark-bg); }
     .theme-btn[data-theme="sepia"] { background: var(--jr-read-sepia-bg); color: var(--jr-read-sepia-fg); border-color: #e4d9bf; }
@@ -362,7 +365,7 @@
     .theme-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--jr-primary-50); }
 
     .theme-btn.active {
-      box-shadow: 0 0 0 2px var(--jr-primary-600);
+      box-shadow: 0 0 0 2px var(--jr-accent-text);
       border-color: transparent;
     }
 
@@ -396,7 +399,7 @@
     .stepper button:focus-visible {
       outline: none;
       background: var(--jr-primary-50);
-      color: var(--jr-primary-700);
+      color: var(--jr-accent-text-strong);
     }
     .stepper button:disabled {
       color: var(--jr-neutral-300);
@@ -599,14 +602,47 @@
       font-size: 12px;
       font-weight: 400;
       line-height: 1.5;
-      color: var(--jr-primary-600);
+      color: var(--jr-accent-text);
       text-decoration: none;
       border-radius: var(--jr-radius-sm);
       transition: color 0.1s ease;
       white-space: nowrap;
     }
-    .options-link:hover { color: var(--jr-primary-700); text-decoration: underline; text-underline-offset: 3px; }
-    .options-link:focus-visible { outline: none; color: var(--jr-primary-700); box-shadow: 0 0 0 3px var(--jr-primary-50); }
+    .options-link:hover { color: var(--jr-accent-text-strong); text-decoration: underline; text-underline-offset: 3px; }
+    .options-link:focus-visible { outline: none; color: var(--jr-accent-text-strong); box-shadow: 0 0 0 3px var(--jr-primary-50); }
+
+    /* ==========================================================
+       深色介面（v3.30.0）——<html data-ui="dark"> 由 popup.js applyUiScheme 設：
+       工具列圖示選單跟系統外觀（prefers-color-scheme）；頁內浮層（?panel=1）跟閱讀主題
+       （暗 / 夜＝深色），與文章資訊、右鍵選單等其他浮層一致。
+       底 / 字 / 次級字對齊 reader.html 的 dark 變數（#1f1f22 / #ecebf1 / #9a99a2）。
+       主色 600 留給實心底（白字對比 5.6:1）；當文字用的地方另外換成亮藍 --jr-accent-text。
+       主題鈕（.theme-btn）是所見即所得的色票，不跟著變。
+       ========================================================== */
+    :root { --jr-accent-text: var(--jr-primary-600); --jr-accent-text-strong: var(--jr-primary-700); --jr-ok-bg: #f0fff4; --jr-ok-text: #2f855a; }
+    :root[data-ui="dark"] {
+      color-scheme: dark;
+      --jr-primary-50:  #1c2f47;
+      --jr-primary-700: #3579c0;
+      --jr-neutral-50:  #29292d;
+      --jr-neutral-100: #333338;
+      --jr-neutral-300: #56565c;
+      --jr-neutral-500: #9a99a2;
+      --jr-neutral-700: #c9c8d0;
+      --jr-neutral-900: #ecebf1;
+      --jr-surface:     #1f1f22;
+      --jr-danger-text: #ff8a80;
+      --jr-danger-bg:   #3a1f1f;
+      --jr-accent-text: #7fb5e6;
+      --jr-accent-text-strong: #a8cdf0;
+      --jr-ok-bg: #16301f;
+      --jr-ok-text: #7fd6a0;
+    }
+    /* 深色底上，暗 / 夜兩顆色票的邊框原本與自身同色、夜藍會融進面板底：補一圈可見的框 */
+    :root[data-ui="dark"] .theme-btn[data-theme="dark"],
+    :root[data-ui="dark"] .theme-btn[data-theme="night"] { border-color: var(--jr-neutral-300); }
+    :root[data-ui="dark"] .theme-btn.active { border-color: transparent; }
+    :root[data-ui="dark"] .auto-btn.confirming { color: var(--jr-danger-text); border-color: var(--jr-danger-text); }
   </style>
 </head>
 <body>
